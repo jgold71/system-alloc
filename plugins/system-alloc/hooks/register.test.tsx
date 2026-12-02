@@ -38,11 +38,20 @@ type TestOn = any
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const run = (args: string): any => ({ command: 'system-alloc', args })
 
-const engine = (on: TestOn) => {
+const engine = (on: TestOn, stats: unknown = STATS) => {
   on('command.register', () => ({ value: { command: 'system-alloc' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
-  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(STATS) } }))
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(stats) } }))
+}
+// The same machine with memory almost full: 95% in use
+const FULL = { ...STATS, avail: 800 }
+// What the plugin shows: toasts and its status line
+const watch = (on: TestOn) => {
+  const seen = { toasts: [] as string[], status: undefined as string | undefined }
+  on('ui.toast', (_: unknown, e: { text: string }) => { seen.toasts.push(e.text); return { value: undefined } })
+  on('ui.status', (_: unknown, e: { text?: string }) => { seen.status = e.text; return { value: undefined } })
+  return seen
 }
 
 test('each view draws, with the memory, CPU and disk sections', async ($, on) => {
@@ -89,10 +98,11 @@ test('developer tools are named, and "Free up memory" says what to close and how
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /Free up memory/ }))?.text).toBeTruthy()
-  const emu = (await ui.find({ type: 'Text', text: /Close the Android emulator \(Pixel_9a\)/ }))?.text ?? ''
+  // The action lines, not the bar's legend, which names the same actions
+  const emu = (await ui.find({ type: 'Text', text: /Close the Android emulator \(Pixel_9a\): frees/ }))?.text ?? ''
   expect(emu).toContain('adb emu kill')
   expect(emu).toContain('up to')
-  const gradle = (await ui.find({ type: 'Text', text: /Stop the Gradle daemon/ }))?.text ?? ''
+  const gradle = (await ui.find({ type: 'Text', text: /Stop the Gradle daemon: frees/ }))?.text ?? ''
   expect(gradle).toContain('gradlew --stop')
   await ui.unmount()
 })
@@ -123,6 +133,47 @@ test('calm mode is still: no looping animation in the drawing', async ($, on) =>
   expect(svg?.props?.source ?? '').not.toContain('repeatCount="indefinite"')
   await ui.unmount()
   expect((await $.command.run(run('animate'))).text).toContain('animates again')
+})
+
+test('a heavy command while memory is high: a toast now, and a note for Claude with the result', async ($, on) => {
+  engine(on, FULL)
+  const seen = watch(on)
+  on('tool.call', () => ({ result: { stdout: 'BUILD SUCCESSFUL' } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const r = await $.tool.call({ tool: 'Bash', command: './gradlew assembleDebug' })
+  expect(seen.toasts.some(t => t.includes('Memory is at 95%') && t.includes('a Gradle build'))).toBe(true)
+  const note = (r.context ?? []).join('\n')
+  expect(note).toContain('System Allocation: memory was at 95%')
+  expect(note).toContain('adb emu kill')
+  expect(note).toContain('never close apps or stop processes yourself without asking')
+  // Not again for the same kind of command within 10 minutes
+  await $.tool.call({ tool: 'Bash', command: './gradlew assembleDebug' })
+  expect(seen.toasts.filter(t => t.includes('a Gradle build')).length).toBe(1)
+})
+
+test('below 85%, or for an ordinary command, nothing is said', async ($, on) => {
+  engine(on)
+  const seen = watch(on)
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const r = await $.tool.call({ tool: 'Bash', command: './gradlew assembleDebug' })
+  expect(seen.toasts.length).toBe(0)
+  expect(r.context ?? []).toEqual([])
+  const r2 = await $.tool.call({ tool: 'Bash', command: 'git status' })
+  expect(r2.context ?? []).toEqual([])
+})
+
+test('the status line shows memory and the top app, and can be turned off', async ($, on) => {
+  engine(on, FULL)
+  const seen = watch(on)
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(30000)
+  expect(seen.status ?? '').toContain('MEM 95%')
+  expect(seen.status ?? '').toContain('top: Claude')
+  expect(seen.status ?? '').toContain('frees')
+  await $.command.run(run('status off'))
+  expect(seen.status).toBe(undefined)
 })
 
 test('an unknown view says which ones there are', async ($, on) => {

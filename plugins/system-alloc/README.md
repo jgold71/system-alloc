@@ -68,6 +68,7 @@ Open System Allocation beside the chat:
 |---|---|
 | `/system-alloc` or `/system-alloc blob` | Opens the pane on Blob |
 | `/system-alloc orb` / `blox` | Opens it on Orbit or Blox |
+| `/system-alloc status off` / `status on` | Hides or shows memory in the status line |
 | `/system-alloc calm` / `animate` | Still drawings updated every 4 seconds, or back to animated. The **Calm** button (m) does the same |
 | `/system-alloc window` | Opens the current view in its own window instead |
 | `/system-alloc close` | Closes the pane. The collector keeps running |
@@ -81,6 +82,19 @@ session it shows the text breakdown with colored bars.
 The pane starts the collector itself if it isn't running, and only polls while it's open. The old
 codes `bl` and `tet` still work. If another plugin also has a `system-alloc` command, use the full
 name, `/system-alloc:system-alloc`.
+
+## In Claude Code: it keeps an eye on things
+
+- **Status line.** While the collector runs, the status line under the prompt shows memory and the
+  biggest app, such as `MEM 94% · top: Android Studio 2.7 GB`. At 85% or more it adds the quickest
+  win: `close the Android emulator: frees up to 2.6 GB`. `/system-alloc status off` hides it.
+- **Before heavy commands.** When Claude starts a build, an install, containers or an emulator
+  (Gradle, npm/pnpm/yarn/bun, Docker, cargo, dotnet, Maven, Bazel, web builds, `emulator -avd`) while
+  memory is at 85% or more, a toast tells you right away, and Claude gets a note with the result
+  saying what's using memory and what would free it. So if the build is slow or runs out of memory,
+  Claude knows why and can suggest the fix. Nothing is ever blocked, Claude is told never to close
+  apps or stop processes without asking you, and each kind of command is flagged at most once every
+  10 minutes.
 
 ## In Claude Code: just ask
 

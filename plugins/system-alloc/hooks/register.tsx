@@ -37,6 +37,56 @@ const frameAtom = atom({ plugin: 'system-alloc', key: 'frame' } as const, emptyF
 const initialPrefs: Prefs = { view: 'blob', open: false, pinCpu: false, pinDisk: false }
 const prefsAtom = atom({ plugin: 'system-alloc', key: 'prefs' } as const, initialPrefs, { shape: 'prefs-2' })
 const calmAtom = atom({ plugin: 'system-alloc', key: 'calm' } as const, false, { shape: 'calm-1' })
+const statusAtom = atom({ plugin: 'system-alloc', key: 'statusLine' } as const, true, { shape: 'status-1' })
+
+/* ---------- Claude, aware of the machine ----------
+   The status line keeps memory and the biggest app in view. Before a heavy command (a build, an install,
+   containers, an emulator) runs while memory is at 85% or more, a toast tells the person, and Claude reads a
+   note after the result with what's using memory and the quickest thing to free. Nothing is ever blocked,
+   and with no collector running nothing is said. */
+const STATUS_MS = 30000
+const HEAVY_AT = 85
+const HEAVY_GAP_MS = 10 * 60000
+const HEAVY: [RegExp, string][] = [
+  [/\bgradlew?(\.bat)?\b.*\b(build|assemble\w*|bundle\w*|test\w*|check|install\w*|connected\w*)\b/i, 'a Gradle build'],
+  [/\bdocker(-compose|\s+compose)?\b.*\b(build|up|run)\b/i, 'Docker'],
+  [/\b(npm|pnpm|yarn|bun)\b.*\b(install|ci|build|test|dev|start)\b/i, 'a JavaScript build or install'],
+  [/\b(cargo)\b.*\b(build|test|run|check)\b/i, 'a Rust build'],
+  [/\b(dotnet)\b.*\b(build|test|run|publish)\b|\bmsbuild\b/i, 'a .NET build'],
+  [/\bmvnw?\b.*\b(package|install|test|verify|compile)\b/i, 'a Maven build'],
+  [/\b(bazel|bazelisk)\b.*\b(build|test|run)\b/i, 'a Bazel build'],
+  [/\bemulator(\.exe)?\b.*-avd\b/i, 'an Android emulator'],
+  [/\b(next|vite|webpack|tsc)\b.*\bbuild\b|\bwebpack\b/i, 'a web build'],
+]
+let statusTimer: { cancel: () => void } | null = null
+const lastHeavyWarn = new Map<string, number>()
+
+async function fetchStats($: Host): Promise<Stats | null> {
+  try {
+    const r = await $.http.fetch(STATS_URL)
+    return r.ok ? JSON.parse(r.text) as Stats : null
+  } catch { return null }
+}
+/** "MEM 94% · top: Android Studio 2.7 GB · close the emulator: frees 2.6 GB" */
+function statusText(s: Stats, groups: Group[]): string {
+  const pct = Math.round((inUse(s) / s.total) * 100)
+  const top = groups[0]
+  let t = `MEM ${pct}%${top !== undefined ? ` · top: ${label(top)} ${fmtMB(top.mem)}` : ''}`
+  if (pct >= HEAVY_AT) {
+    const best = actions(s, groups, tracker)[0]
+    if (best !== undefined) t += ` · ${best.title.charAt(0).toLowerCase()}${best.title.slice(1)}: frees ${best.upTo ? 'up to ' : ''}${fmtMB(best.mb)}`
+  }
+  return t
+}
+async function showStatus($: Host, s: Stats | null, groups?: Group[]): Promise<void> {
+  if (!(await read($, statusAtom)) || s === null) { $.ui.status(undefined); return }
+  $.ui.status(statusText(s, groups ?? groupApps(s, true)))
+}
+// While the pane is closed, refresh the status line every 30 seconds (the pane does it while open)
+async function statusTick($: Host): Promise<void> {
+  if (timer !== null) return
+  await showStatus($, await fetchStats($))
+}
 
 // The module's own memory: it starts over on a reload, which only costs one redraw.
 let timer: { cancel: () => void } | null = null
@@ -192,6 +242,7 @@ async function build($: Host, s: Stats, draw = true): Promise<void> {
     glance: `MEM ${memPct}% · CPU ${Math.round(s.cpu)}% · DISK ${da === null ? '–' : `${Math.round(da)}%`} · top: ${groups[0] !== undefined ? label(groups[0]) : '–'}`,
   }
   await update($, frameAtom, () => frame)
+  await showStatus($, s, groups)
 }
 
 // Runs this plugin's launcher with the given arguments, in PowerShell 7 if it's there, else Windows PowerShell.
@@ -272,15 +323,43 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description: 'System Allocation: memory, CPU and disk by app, in a pane (blob, orb = Orbit, or blox)',
-      argumentHint: 'blob | orb | blox | calm | animate | window | close',
+      argumentHint: 'blob | orb | blox | calm | animate | status on | status off | window | close',
     })
     const prefs = await read($, prefsAtom)
     if (prefs.open) {
       await $.ui.open({ id: PANE, title: TITLE })
       start($)
     }
+    if (statusTimer === null) {
+      statusTimer = $.clock.every(STATUS_MS, () => { void statusTick($) })
+      void statusTick($)
+    }
     return next(e)
   })
+
+  // Before a heavy command, while memory is high: a toast now, and a note for Claude with the result
+  on('tool.call', async ($, e, next) => {
+    const cmd = 'command' in e && typeof e.command === 'string' ? e.command : ''
+    const heavy = cmd !== '' && (e.tool === 'Bash' || e.tool === 'PowerShell') ? HEAVY.find(([re]) => re.test(cmd)) : undefined
+    if (heavy === undefined) return next(e)
+    const now = Date.now()
+    if (now - (lastHeavyWarn.get(heavy[1]) ?? 0) < HEAVY_GAP_MS) return next(e)
+    const s = await fetchStats($)
+    if (s === null || (inUse(s) / s.total) * 100 < HEAVY_AT) return next(e)
+    lastHeavyWarn.set(heavy[1], now)
+    const groups = groupApps(s, true)
+    const pct = Math.round((inUse(s) / s.total) * 100)
+    const best = actions(s, groups, tracker)[0]
+    const win = best !== undefined ? `${best.title.charAt(0).toLowerCase()}${best.title.slice(1)} frees ${best.upTo ? 'up to ' : 'about '}${fmtMB(best.mb)}${best.cmd !== null ? ` (${best.cmd})` : ''}` : ''
+    $.ui.toast(`Memory is at ${pct}% and ${heavy[1]} is starting.${win !== '' ? ` To make room: ${win}.` : ''}`, { timeoutMs: 10000 })
+    const note = `System Allocation: memory was at ${pct}% (${fmtMB(inUse(s))} of ${fmtMB(s.total)}) when ${heavy[1]} started. `
+      + `Biggest: ${groups.slice(0, 3).map(g => `${label(g)} ${fmtMB(g.mem)}`).join(', ')}.`
+      + (win !== '' ? ` Quickest win: ${win}.` : '')
+      + ' If this was slow or failed with out-of-memory errors, tell the user and suggest freeing memory; never close apps or stop processes yourself without asking.'
+    const r = await next(e)
+    // The command has run: from here on, nothing may stop its result reaching Claude
+    try { return r.deny !== undefined ? r : { ...r, context: [...(r.context ?? []), note] } } catch { return r }
+  }).catch(($, e, next) => next(e))   // next(e) after the tool ran hands back that same result; it never runs twice
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     const a = e.args.trim().toLowerCase()
@@ -289,6 +368,12 @@ export const register: Register = on => {
       stop()
       await update($, prefsAtom, p => ({ ...p, open: false }))
       return { text: 'System Allocation closed. The collector keeps running in the background.' }
+    }
+    if (a === 'status on' || a === 'status off' || a === 'status') {
+      const show = a !== 'status off'
+      await update($, statusAtom, () => show)
+      await showStatus($, show ? await fetchStats($) : null)
+      return { text: show ?'System Allocation shows memory in the status line while its collector runs.' : 'System Allocation no longer shows memory in the status line.' }
     }
     if (a === 'calm' || a === 'animate' || a === 'calm off') {
       const calm = a === 'calm'
@@ -301,7 +386,7 @@ export const register: Register = on => {
       return { text: ok ? `Opened System Allocation (${VIEWS[v]}) in its own window.` : "Couldn't open the window: PowerShell didn't start the launcher." }
     }
     const view = a === '' ? 'blob' : parseView(a)
-    if (view === null) return { text: `Unknown view "${a}". Use blob, orb or blox, or calm, animate, window or close.` }
+    if (view === null) return { text: `Unknown view "${a}". Use blob, orb or blox, or calm, animate, status on, status off, window or close.` }
     const before = await read($, prefsAtom)
     await update($, prefsAtom, p => ({ ...p, view, open: true }))
     if (before.view !== view && last !== null) await build($, last)

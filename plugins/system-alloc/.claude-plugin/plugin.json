@@ -1,8 +1,9 @@
 {
   "name": "system-alloc",
   "displayName": "System Allocation",
-  "version": "0.4.0",
-  "description": "System Allocation: a live view of this Windows PC's memory, CPU and disk by app, in a pane beside the chat or its own window, as a Blob, Orbit or Blox, with plain-English answers to why each one is high.",
+  "version": "0.5.0",
+  "description": "System Allocation: why your Windows PC is slow, in plain English. Memory, CPU and disk by app in a live pane beside the chat, with Claude Code sessions, subagents, Android emulators, Gradle, WSL and Docker named, and a ranked list of what to close to free memory.",
+  "icon": "./.claude-plugin/icon.png",
   "author": { "name": "system-alloc maintainers", "url": "https://github.com/jgold71/system-alloc" },
   "homepage": "https://github.com/jgold71/system-alloc",
   "repository": "https://github.com/jgold71/system-alloc",

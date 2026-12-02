@@ -12,7 +12,8 @@ export type Prefs = { view: View; open: boolean; pinCpu: boolean; pinDisk: boole
 
 declare module 'claude-code' {
   interface PluginState {
-    /** calm: still drawings, no looping animation, a reading every 4 seconds. */
-    'system-alloc': { frame: Shaped<Frame>; prefs: Shaped<Prefs>; calm: Shaped<boolean> }
+    /** calm: still drawings, no looping animation, a reading every 4 seconds.
+     *  statusLine: show memory and the top app in the status line while the collector runs. */
+    'system-alloc': { frame: Shaped<Frame>; prefs: Shaped<Prefs>; calm: Shaped<boolean>; statusLine: Shaped<boolean> }
   }
 }

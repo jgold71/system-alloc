@@ -96,6 +96,14 @@ Name these by what they are, not by their exe, and group each with its helpers:
 | `vmmemWSL`, `wsl*.exe` | WSL | Linux and Docker containers run in its VM (see `vms[]`). |
 | `Docker Desktop.exe`, `com.docker.*.exe`, `docker*.exe`, `vpnkit*` | Docker Desktop | Its containers' memory is in the WSL VM, not here. |
 
+## Notes from the plugin
+
+A tool result may carry a note starting "System Allocation: memory was at N% when ... started". It
+means a heavy command ran while memory was high. If that command was slow, hung or failed (out of
+memory, a killed daemon, `OutOfMemoryError`, exit code 137), say memory is the likely cause and
+offer the note's quickest win, with its command. Never close apps or stop processes yourself unless
+the person asks.
+
 ## Keep it light
 
 If the person worries about what System Allocation itself costs: the window has **Low power** (still

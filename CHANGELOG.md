@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-02)
 
+- **Claude knows your machine.** The status line shows memory and the biggest app while the
+  collector runs, with the quickest win at 85% or more (`/system-alloc status off` hides it). When
+  Claude starts a heavy command (Gradle, npm/pnpm/yarn/bun, Docker, cargo, dotnet, Maven, Bazel, web
+  builds, an emulator) while memory is at 85% or more, a toast says so and Claude gets a note with
+  the result naming what uses memory and what would free it. Nothing is blocked, and Claude is told
+  never to close apps or stop processes without asking.
+- **Tested in Claude Code.** The plugin passes `claude plugin validate` and its 9 tests under
+  `claude plugin test`. Running them caught a bug that would have kept the module from loading.
+- **An icon** for the plugin listing.
 - **Lower cost.** The window animates at 30 frames a second instead of the screen's full rate (121 on
   a 120 Hz screen), about 5 times less work, and has a **Low power** mode: still drawings twice a
   second and data every 2 seconds, about 45 times less. Hidden or minimized, it draws nothing and

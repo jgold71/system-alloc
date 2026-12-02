@@ -10,8 +10,8 @@
       "name": "system-alloc",
       "displayName": "System Allocation",
       "source": "./plugins/system-alloc",
-      "description": "A live view of this Windows PC's memory, CPU and disk by app, as a Blob, Orbit or Blox, with plain-English answers to why each one is high",
-      "version": "0.4.0",
+      "description": "Why your Windows PC is slow, in plain English: memory, CPU and disk by app in a live pane, with Claude Code sessions, Android emulators, Gradle, WSL and Docker named, a ranked list of what to close, and a heads-up before builds when memory is short",
+      "version": "0.5.0",
       "category": "monitoring",
       "license": "MIT",
       "tags": ["memory", "cpu", "disk", "performance", "windows", "system-monitor", "task-manager"]
