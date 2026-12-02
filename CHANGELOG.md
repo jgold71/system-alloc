@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- **Lower cost.** The window animates at 30 frames a second instead of the screen's full rate (121 on
+  a 120 Hz screen), about 5 times less work, and has a **Low power** mode: still drawings twice a
+  second and data every 2 seconds, about 45 times less. Hidden or minimized, it draws nothing and
+  reads every 15 seconds. The pane stacks two animated drawings instead of four, draws nothing while
+  it's behind another tab or minimized (reading every 10 seconds), and has a **Calm** mode
+  (`/system-alloc calm`, or the Calm button) with no looping animation and a reading every 4 seconds.
+  The collector pauses its shared-memory scan when nothing has asked for data for a minute.
+- **Cheaper still.** The window's glows and label outlines no longer use canvas blur: measured back
+  to back, the visible window went from 7.4% to 1.5% of one core. The collector's shared-memory scan
+  runs once a minute instead of every 15 seconds, cutting its cost while watched from about 2.5 s to
+  1 s of CPU a minute. `start.ps1 -LowPower` opens the window in low power. The README's cost table
+  has the new measurements.
+
+- **Developer tools by name.** Android emulators (with the AVD and its guest RAM, read from the
+  AVD's config), the Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each
+  show as one app with their helpers. Emulator guest RAM is counted among the likely holders of
+  memory that sits in no process. Node and Java apps split by package or main class.
+- **Free up memory.** A ranked list of actions with what each frees and a command to copy where
+  there is one: the emulator, Gradle, Kotlin, WSL, Docker, idle Claude Code sessions, leftover shells
+  and Node processes, steadily growing apps, apps open for days, and big idle apps. Read-only:
+  nothing is run for you.
+- **Leak detection and a memory alert.** Apps that grow steadily (300 MB+, 15+ minutes) are
+  flagged. The pane notifies when memory stays at 90%+ for a minute; the window can too, once you
+  turn it on.
+- The collector no longer calls itself a leftover process; it shows as "this monitor".
+
+- **Running subagents.** Each Claude Code session lists the subagents running inside it, with their
+  type, description and model, in the window, the pane and the "why" sections. They're read from
+  the small record Claude Code keeps next to each transcript; subagents share their session's
+  process, so their cost is shown as part of the session's.
+
+- **Claude, part by part.** Claude's memory and CPU are broken down into its windows, graphics, app
+  core, helpers, MCP servers, and each Claude Code session with the tools it started, named by
+  project and model. In the window, click Claude (or any app) for a "what it's made of" bar; the
+  memory "why" in the window and the pane lists the parts, and suggests archiving sessions when
+  three or more are open.
+- **Process labels.** The collector reads each process's command line once and keeps only a short
+  label: the Chromium/Electron role (window, graphics, network...), the package or script a Node,
+  Python or Java process runs, and for Claude Code its model, session and project folder name.
+  Command lines themselves never leave the collector.
+
 - **Renamed to `system-alloc`.** The plugin and its marketplace were `system-alloc-bl`; both are
   now `system-alloc`. If you installed the old name, stop its collector with the old
   `start.ps1 -Stop` (the new one won't find it), then remove it with

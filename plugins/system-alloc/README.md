@@ -30,6 +30,29 @@ Under every view:
   time; in the window, click the CPU or Disk total.
 - In the window, click any app to see every process inside it, with its PID, memory, CPU, I/O,
   start time and what started it. In the pane, hover anything for its exact numbers.
+- **Claude, part by part.** Claude's memory is split into its windows, graphics, app core and
+  helpers, and **each Claude Code session** gets its own slice, named by its project and model, with
+  every shell, MCP server and dev server it started counted in, and the **subagents** running
+  inside it listed by type, description and model. (Subagents have no process of their own, so
+  their cost is part of their session's.) The memory "why" says what each part
+  costs, suggests archiving sessions when three or more are open, and when Claude is busy the CPU
+  "why" says which part is working.
+- **Developer tools by name.** Android emulators (with the AVD and the RAM it gives the guest), the
+  Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each show as one app with
+  their helpers, and the "why" explains what each is.
+- **Free up memory.** A ranked list of what you could do and what each frees: close the emulator
+  (`adb emu kill`), stop Gradle (`.\gradlew --stop`), shut down WSL (`wsl --shutdown`), quit Docker,
+  archive idle Claude Code sessions, stop leftover shells and Node processes, restart apps that have
+  grown steadily or been open for days, quit big apps that have sat idle. Commands have a Copy
+  button in the window. Nothing is ever done for you.
+- **Leaks and alerts.** While the window or pane is open it watches each app's memory, and flags
+  one that has grown 300 MB or more, steadily, over 15 minutes or longer. The pane sends a desktop
+  notification when memory stays at 90% or more for a minute (at most every 30 minutes); in the
+  window, turn that on with **Alert me when memory stays above 90%**.
+- **Every process gets a label.** Browser and Electron apps (Chrome, Edge, Slack, Notion, Teams...)
+  show which processes are windows, graphics, network or helpers, and Node, Python and Java
+  processes show the package or script they run, such as an MCP server's name. Click any app in the
+  window to see what it's made of.
 
 ## In Claude Code: the pane
 
@@ -45,6 +68,7 @@ Open System Allocation beside the chat:
 |---|---|
 | `/system-alloc` or `/system-alloc blob` | Opens the pane on Blob |
 | `/system-alloc orb` / `blox` | Opens it on Orbit or Blox |
+| `/system-alloc calm` / `animate` | Still drawings updated every 4 seconds, or back to animated. The **Calm** button (m) does the same |
 | `/system-alloc window` | Opens the current view in its own window instead |
 | `/system-alloc close` | Closes the pane. The collector keeps running |
 
@@ -108,6 +132,7 @@ To launch it like any other app, add a **System Allocation** shortcut to your de
 | `.\start.ps1 -View orb` | Opens on another view: `blob` (the default), `orb` or `blox`. |
 | `.\start.ps1 -Admin` | Starts in admin mode (Windows asks you to approve). Measures shared memory for services too. |
 | `.\start.ps1 -Browser` | Opens it as a tab in your default browser instead of its own window. |
+| `.\start.ps1 -LowPower` | Opens it in low power: still drawings, redrawn twice a second. `-LowPower:$false` turns it off. |
 | `.\start.ps1 -NoOpen` | Starts the collector without opening anything. |
 | `.\start.ps1 -Status` | Says whether it's running, and whether it's in admin mode. |
 | `.\start.ps1 -Stop` | Stops the collector. |
@@ -142,12 +167,21 @@ the collector is already running without admin, run `-Stop` first.
 
 ## What it costs
 
-Measured on a 16-core, 32 GB laptop:
+Measured on a 12-core, 16 GB laptop, as CPU time per minute and as a share of one core:
 
 | Piece | Memory | CPU |
 |---|---|---|
-| Collector (always running once started) | about 50 MB | about 0.1%, peaking near 0.4% during its 15-second shared-memory scan |
-| App window (only while open) | about 220 MB | under 0.1% |
+| Collector, with nothing watching | about 75 MB | under 0.1 s a minute (0.1% of one core) |
+| Collector, while the window or pane reads it every second | about 75 MB | about 1 s a minute (1.7% of one core), including a once-a-minute shared-memory scan |
+| App window, visible | about 200 to 250 MB | about 1 to 3% of one core, in normal or low power mode |
+| App window, hidden or minimized | the same | next to nothing: it draws nothing and reads every 15 seconds |
+
+The window animates at 30 frames a second at most, and its glows are drawn without canvas blur,
+which made it about 5 times cheaper than before. **Low power** (the button, or
+`.\start.ps1 -LowPower`) draws still pictures twice a second. In the pane, **Calm**
+(`/system-alloc calm`) removes every looping animation, and the pane draws nothing while it's behind
+another tab or minimized. The collector pauses its shared-memory scan when nothing has asked for
+data for a minute.
 
 Close the app window when you don't need it. `.\start.ps1 -Stop` stops everything.
 

@@ -12,6 +12,7 @@ export type Prefs = { view: View; open: boolean; pinCpu: boolean; pinDisk: boole
 
 declare module 'claude-code' {
   interface PluginState {
-    'system-alloc': { frame: Shaped<Frame>; prefs: Shaped<Prefs> }
+    /** calm: still drawings, no looping animation, a reading every 4 seconds. */
+    'system-alloc': { frame: Shaped<Frame>; prefs: Shaped<Prefs>; calm: Shaped<boolean> }
   }
 }

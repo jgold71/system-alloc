@@ -5,7 +5,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import type { BarSeg, Frame, Layer, Prefs, Section, View } from '../types'
-import { GRAY, PALETTE, cpuSection, diskActive, diskSection, fmtCpu, fmtIO, fmtMB, groupApps, inUse, label, memorySection, totalIO } from './lib/model'
+import { GRAY, PALETTE, actions, actionsSection, cpuSection, diskActive, diskSection, fmtIO, fmtMB, groupApps, inUse, label, memorySection, newTracker, tipOf, totalIO, track } from './lib/model'
 import type { Group, Stats } from './lib/model'
 import { desk, lava, orbit } from './lib/scenes'
 import type { Item, Prev } from './lib/scenes'
@@ -17,7 +17,14 @@ const TITLE = 'System Allocation'
 const COMMAND = 'system-alloc'
 const STATS_URL = 'http://localhost:8765/api/stats'
 const TICK_MS = 2000
-const LAYERS = 3
+// Its own cost: each layer is a whole animated drawing stacked over the last, so keep two (enough that a new
+// one never shows a gap while it paints). Calm mode reads every 4 seconds; hidden or minimized, every 10.
+const LAYERS = 2
+const CALM_EVERY = 2
+const HIDDEN_EVERY = 5
+// Looping animations (bobbing, wobble, sparks, pulses): calm mode, and the drawing under the layers, drop them
+const LOOPS = /<(animate|animateTransform|animateMotion)\b[^>]*repeatCount="indefinite"[^>]*\/>/g
+const still = (svg: string): string => svg.replace(LOOPS, '')
 const PX_PER_COLUMN = 8.6
 const SVG_LIMIT = 130000
 const VIEWS: Record<View, string> = { blob: 'Blob', orb: 'Orbit', blox: 'Blox' }
@@ -29,10 +36,14 @@ const emptyFrame = (view: View = 'blob'): Frame => ({ view, rest: null, layers: 
 const frameAtom = atom({ plugin: 'system-alloc', key: 'frame' } as const, emptyFrame(), { shape: 'frame-2' })
 const initialPrefs: Prefs = { view: 'blob', open: false, pinCpu: false, pinDisk: false }
 const prefsAtom = atom({ plugin: 'system-alloc', key: 'prefs' } as const, initialPrefs, { shape: 'prefs-2' })
+const calmAtom = atom({ plugin: 'system-alloc', key: 'calm' } as const, false, { shape: 'calm-1' })
 
 // The module's own memory: it starts over on a reload, which only costs one redraw.
 let timer: { cancel: () => void } | null = null
 let busy = false
+let ticks = 0
+let readNow = false
+let placement: 'dock' | 'inline' | 'widget' = 'dock'
 let last: Stats | null = null
 let paneColumns = 90
 let prevScene: Prev = new Map()
@@ -45,6 +56,28 @@ let seatCount = 12
 const cpuHot = new Map<string, number>()
 const ioHot = new Map<string, number>()
 const recent = { cpu: [] as number[], disk: [] as number[], cpuOn: false, diskOn: false }
+const tracker = newTracker()
+// The high-memory alert: memory at 90% or more for a minute sends one notification, then waits until
+// memory has dropped below 85% (and at least 30 minutes have passed) before it can send another.
+const ALERT_AT = 90, ALERT_CLEAR = 85, ALERT_HOLD_MS = 60000, ALERT_GAP_MS = 30 * 60000
+const alert = { highSince: 0, armed: true, lastAt: 0 }
+
+async function maybeAlert($: Host, s: Stats, groups: Group[], now: number): Promise<void> {
+  const pct = (inUse(s) / s.total) * 100
+  if (pct < ALERT_CLEAR) { alert.highSince = 0; alert.armed = true; return }
+  if (pct < ALERT_AT) { alert.highSince = 0; return }
+  if (alert.highSince === 0) alert.highSince = now
+  if (!alert.armed || now - alert.highSince < ALERT_HOLD_MS || now - alert.lastAt < ALERT_GAP_MS) return
+  alert.armed = false
+  alert.lastAt = now
+  const top = groups.slice(0, 3).map(g => `${label(g)} ${fmtMB(g.mem)}`).join(', ')
+  const best = actions(s, groups, tracker)[0]
+  const text = `Memory has been at ${Math.round(pct)}% for a minute. Biggest: ${top}.${best !== undefined ? ` Quickest win: ${best.title.charAt(0).toLowerCase()}${best.title.slice(1)} (frees ${best.upTo ? 'up to' : 'about'} ${fmtMB(best.mb)}).` : ''}`
+  try {
+    const sent = await $.ui.notify(text, { title: 'Memory is running out' })
+    if (!sent.isSent) $.ui.toast(text, { timeoutMs: 10000 })
+  } catch { $.ui.toast(text, { timeoutMs: 10000 }) }
+}
 
 const parseView = (a: string): View | null =>
   /^(blob|bl|lava|lamp|lava ?lamp)$/.test(a) ? 'blob' : /^(orb|orbit)$/.test(a) ? 'orb' : /^(blox|tet|desk|mix|mixing|mixing ?desk)$/.test(a) ? 'blox' : null
@@ -70,10 +103,14 @@ function assignSeats(top: Group[], n: number): void {
 // The drawing in the flow holds the room and must never be swapped (the desktop reloads it, and blinks);
 // newer drawings are laid over it. Its text differs from the layer it copies, or the desktop shows only one.
 const REST_MARK = '<desc>rest</desc>'
-const restOf = (layer: Layer): Layer => ({ ...layer, svg: layer.svg.replace(/<\/svg>$/, `${REST_MARK}</svg>`) })
+// It sits under the layers, so it needn't animate.
+const restOf = (layer: Layer): Layer => ({ ...layer, svg: still(layer.svg).replace(/<\/svg>$/, `${REST_MARK}</svg>`) })
 
-function streaks(groups: Group[]): void {
-  const secs = TICK_MS / 1000
+let lastBuiltAt = 0
+function streaks(groups: Group[], now: number): void {
+  // Real seconds since the last reading: they come every 2, 4 or 10 seconds
+  const secs = lastBuiltAt > 0 ? Math.min(30, (now - lastBuiltAt) / 1000) : TICK_MS / 1000
+  lastBuiltAt = now
   const keys = new Set(groups.map(g => g.key))
   for (const g of groups) {
     cpuHot.set(g.key, g.cpu > 3 ? (cpuHot.get(g.key) ?? 0) + secs : 0)
@@ -93,35 +130,54 @@ function hysteresis(s: Stats): void {
   recent.diskOn = recent.diskOn ? d >= 40 : d > 50
 }
 
-async function build($: Host, s: Stats): Promise<void> {
+// Whether anyone can see the drawing: the pane is the tab in front, placed, and not minimized to a widget.
+async function paneVisible($: Host): Promise<boolean> {
+  if (placement === 'widget') return false
+  try {
+    const me = (await $.ui.panes()).find(p => p.id === PANE)
+    return me === undefined || (me.isShown && me.isPlaced)
+  } catch { return true }
+}
+
+// `draw` false: keep the numbers, the "why", the leak watch and the alert current, but make no new drawing.
+async function build($: Host, s: Stats, draw = true): Promise<void> {
   const prefs = await read($, prefsAtom)
+  const calm = await read($, calmAtom)
   const groups = groupApps(s, true)
   assignSlots(groups)
-  streaks(groups)
+  const now = Date.now()
+  streaks(groups, now)
   hysteresis(s)
+  track(tracker, groups, now)
+  await maybeAlert($, s, groups, now)
   const W = Math.max(320, Math.round(paneColumns * PX_PER_COLUMN))
   const n = W < 700 ? 8 : 12
   const top = groups.slice(0, n)
   assignSeats(top, n)
   const items: Item[] = top.map(g => ({
     key: g.key, name: label(g), color: colorOf(g), seat: seats.get(g.key) ?? 0, mem: g.mem, cpu: g.cpu, io: g.io, n: g.n,
-    tip: `${label(g)} (${g.exe}): ${fmtMB(g.mem)} memory, ${fmtCpu(g.cpu)} CPU, ${fmtIO(g.io)} I/O, ${g.n} processes`,
+    tip: tipOf(g),
   }))
   const used = inUse(s)
   const totals = { cpu: s.cpu, memPct: (used / s.total) * 100, used, total: s.total, io: totalIO(s) }
-  if (sceneView !== prefs.view) prevScene = new Map()
-  const out = prefs.view === 'orb' ? orbit(items, W, prevScene, seatCount, totals) : prefs.view === 'blox' ? desk(items, W, prevScene, totals) : lava(items, W, prevScene, seatCount)
-  prevScene = out.next
   let rest = frame.rest
   let layers = frame.layers
-  if (out.svg.length <= SVG_LIMIT) {
-    const layer: Layer = { id: Date.now(), svg: out.svg, aspect: out.aspect }
-    if (rest === null || sceneView !== prefs.view || Math.abs(rest.aspect - out.aspect) > 1e-6) { rest = restOf(layer); layers = [] }
-    else layers = [...layers, layer].slice(-LAYERS)
+  if (draw) {
+    if (sceneView !== prefs.view) prevScene = new Map()
+    const out = prefs.view === 'orb' ? orbit(items, W, prevScene, seatCount, totals) : prefs.view === 'blox' ? desk(items, W, prevScene, totals) : lava(items, W, prevScene, seatCount)
+    prevScene = out.next
+    const svg = calm ? still(out.svg) : out.svg
+    if (svg.length <= SVG_LIMIT) {
+      const layer: Layer = { id: Date.now(), svg, aspect: out.aspect }
+      if (rest === null || sceneView !== prefs.view || Math.abs(rest.aspect - out.aspect) > 1e-6) { rest = restOf(layer); layers = [] }
+      else layers = [...layers, layer].slice(calm ? -1 : -LAYERS)
+    }
+    sceneView = prefs.view
   }
-  sceneView = prefs.view
   const da = diskActive(s)
   const sections: Section[] = [memorySection(s, groups, colorOf)]
+  const free = actionsSection(s, groups, tracker)
+  if (free !== null) sections.push(free)
   if (recent.cpuOn || prefs.pinCpu) sections.push(cpuSection(s, groups, colorOf, cpuHot, recent.cpuOn ? 'OVER 50%' : 'PINNED'))
   if ((recent.diskOn || prefs.pinDisk) && da !== null) sections.push(diskSection(s, groups, colorOf, ioHot, recent.diskOn ? 'OVER 50%' : 'PINNED'))
   const memPct = Math.round(totals.memPct)
@@ -165,6 +221,12 @@ async function tick($: Host): Promise<void> {
   if (busy) return
   busy = true
   try {
+    // Read less often when calm (every 4 s) or when nobody can see the pane (every 10 s)
+    ticks++
+    const visible = await paneVisible($)
+    const every = !visible ? HIDDEN_EVERY : (await read($, calmAtom)) ? CALM_EVERY : 1
+    if (last !== null && ticks % every !== 0 && !readNow) return
+    readNow = false
     let s: Stats | null = null
     try {
       const r = await $.http.fetch(STATS_URL)
@@ -177,7 +239,7 @@ async function tick($: Host): Promise<void> {
       return
     }
     last = s
-    await build($, s)
+    await build($, s, visible)
   } finally {
     busy = false
   }
@@ -193,6 +255,13 @@ function stop(): void {
   timer = null
 }
 
+// Calm: still drawings, a reading every 4 seconds. A fresh base drawing so nothing animated stays on screen.
+async function setCalm($: Host, calm: boolean): Promise<void> {
+  await update($, calmAtom, () => calm)
+  frame = { ...frame, rest: null, layers: [] }
+  if (last !== null) await build($, last)
+}
+
 async function setView($: Host, view: View): Promise<void> {
   await update($, prefsAtom, p => ({ ...p, view }))
   if (last !== null) await build($, last)
@@ -203,7 +272,7 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description: 'System Allocation: memory, CPU and disk by app, in a pane (blob, orb = Orbit, or blox)',
-      argumentHint: 'blob | orb | blox | window | close',
+      argumentHint: 'blob | orb | blox | calm | animate | window | close',
     })
     const prefs = await read($, prefsAtom)
     if (prefs.open) {
@@ -221,13 +290,18 @@ export const register: Register = on => {
       await update($, prefsAtom, p => ({ ...p, open: false }))
       return { text: 'System Allocation closed. The collector keeps running in the background.' }
     }
+    if (a === 'calm' || a === 'animate' || a === 'calm off') {
+      const calm = a === 'calm'
+      await setCalm($, calm)
+      return { text: calm ? 'System Allocation is calm: still drawings, updated every 4 seconds.' : 'System Allocation animates again.' }
+    }
     if (a.startsWith('window')) {
       const v = parseView(a.slice(6).trim()) ?? (await read($, prefsAtom)).view
       const ok = await launcher($, ['-View', v])
       return { text: ok ? `Opened System Allocation (${VIEWS[v]}) in its own window.` : "Couldn't open the window: PowerShell didn't start the launcher." }
     }
     const view = a === '' ? 'blob' : parseView(a)
-    if (view === null) return { text: `Unknown view "${a}". Use blob, orb or blox, or window, or close.` }
+    if (view === null) return { text: `Unknown view "${a}". Use blob, orb or blox, or calm, animate, window or close.` }
     const before = await read($, prefsAtom)
     await update($, prefsAtom, p => ({ ...p, view, open: true }))
     if (before.view !== view && last !== null) await build($, last)
@@ -247,7 +321,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const fr = await read($, frameAtom)
     const prefs = await read($, prefsAtom)
+    const calm = await read($, calmAtom)
     paneColumns = e.props.bodyColumns
+    // Back from a widget: draw now rather than at the next slow reading
+    const wasWidget = placement === 'widget'
+    placement = e.props.placement === 'widget' ? 'widget' : e.props.placement === 'inline' ? 'inline' : 'dock'
+    if (wasWidget && placement !== 'widget') { readNow = true; void tick($) }
     const barCols = Math.max(10, e.props.bodyColumns - 2)
     const barText = (segs: BarSeg[]) => {
       let usedCols = 0
@@ -308,6 +387,7 @@ export const register: Register = on => {
           <Text>  </Text>
           <Button key="pin-cpu" label={prefs.pinCpu ? 'Hide CPU why' : 'Why CPU?'} hotkey="c" dimColor={!prefs.pinCpu} onPress={async () => { await update($, prefsAtom, p => ({ ...p, pinCpu: !p.pinCpu })); if (last !== null) await build($, last) }} />
           <Button key="pin-disk" label={prefs.pinDisk ? 'Hide disk why' : 'Why disk?'} hotkey="d" dimColor={!prefs.pinDisk} onPress={async () => { await update($, prefsAtom, p => ({ ...p, pinDisk: !p.pinDisk })); if (last !== null) await build($, last) }} />
+          <Button key="calm" label={calm ? 'Animate' : 'Calm'} hotkey="m" dimColor={!calm} onPress={() => setCalm($, !calm)} />
           <Button key="window" label="Open window" hotkey="w" dimColor onPress={async () => { await launcher($, ['-View', prefs.view]) }} />
         </Box>
         {fr.note !== null && <Text dimColor>{fr.note}</Text>}

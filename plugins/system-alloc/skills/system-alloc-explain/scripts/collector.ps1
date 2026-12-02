@@ -19,8 +19,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 public static class LavaProbe
@@ -37,6 +39,7 @@ public static class LavaProbe
     private struct FMTV { [FieldOffset(0)] public uint CStatus; [FieldOffset(8)] public double Value; }
 
     [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int ret);
+    [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("psapi.dll")] private static extern bool GetPerformanceInfo(ref PERF_INFO p, uint cb);
@@ -61,6 +64,7 @@ public static class LavaProbe
     private static readonly Dictionary<string, string> descCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, long[]> prev = new Dictionary<string, long[]>();
     private static Dictionary<string, string> pathCache = new Dictionary<string, string>();
+    private static Dictionary<string, string> infoCache = new Dictionary<string, string>();
     private static long prevWall, prevIdle, prevKernel, prevUser;
     private static int bufLen = 1 << 20;
 
@@ -90,6 +94,347 @@ public static class LavaProbe
         if (string.IsNullOrEmpty(d)) d = null;
         descCache[path] = d;
         return d;
+    }
+
+    /* ---------- What a process is, from its command line ----------
+       Read once per process. Only short labels leave this method: a Chromium/Electron role
+       (window, graphics, network...), the script or package a Node/Python process runs, and for
+       Claude Code its version, model, session and project folder name. Never the command line itself. */
+    private static string CommandLine(uint pid)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            int len = 8192;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                IntPtr b = Marshal.AllocHGlobal(len);
+                try
+                {
+                    int ret;
+                    int st = NtQueryInformationProcess(h, 60, b, len, out ret);   // ProcessCommandLineInformation
+                    if (st == 0)
+                    {
+                        int l = (ushort)Marshal.ReadInt16(b, 0);
+                        IntPtr s = Marshal.ReadIntPtr(b, IntPtr.Size == 8 ? 8 : 4);
+                        return s == IntPtr.Zero || l == 0 ? null : Marshal.PtrToStringUni(s, l / 2);
+                    }
+                    if (st == unchecked((int)0xC0000004) || st == unchecked((int)0xC0000023) || st == unchecked((int)0x80000005)) { len = Math.Max(len * 2, ret + 64); continue; }
+                    return null;
+                }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+            return null;
+        }
+        catch { return null; }
+        finally { CloseHandle(h); }
+    }
+
+    // The value of --flag=value or --flag value, quotes removed. null if absent.
+    private static string Arg(string cmd, string flag)
+    {
+        int i = cmd.IndexOf(flag, StringComparison.Ordinal);
+        while (i >= 0)
+        {
+            int j = i + flag.Length;
+            bool start = i == 0 || cmd[i - 1] == ' ' || cmd[i - 1] == '"';
+            if (start && j < cmd.Length && (cmd[j] == '=' || cmd[j] == ' '))
+            {
+                j++;
+                while (j < cmd.Length && cmd[j] == ' ') j++;
+                bool q = j < cmd.Length && cmd[j] == '"';
+                if (q) j++;
+                int k = j;
+                while (k < cmd.Length && (q ? cmd[k] != '"' : cmd[k] != ' ')) k++;
+                string v = cmd.Substring(j, k - j);
+                return v.StartsWith("--") ? null : v;
+            }
+            i = cmd.IndexOf(flag, i + 1, StringComparison.Ordinal);
+        }
+        return null;
+    }
+
+    private static List<string> Tokens(string cmd)
+    {
+        var t = new List<string>();
+        var cur = new StringBuilder();
+        bool q = false, any = false;
+        foreach (char c in cmd)
+        {
+            if (c == '"') { q = !q; any = true; continue; }
+            if (c == ' ' && !q) { if (any) { t.Add(cur.ToString()); cur.Length = 0; any = false; } continue; }
+            cur.Append(c); any = true;
+        }
+        if (any) t.Add(cur.ToString());
+        return t;
+    }
+
+    private static readonly HashSet<string> Runtimes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "node.exe", "bun.exe", "deno.exe", "python.exe", "pythonw.exe", "python3.exe", "uv.exe", "uvx.exe", "npx.exe", "npm.exe", "pnpm.exe", "yarn.exe", "java.exe", "dotnet.exe" };
+    private static readonly HashSet<string> Generic = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "index.js", "index.mjs", "index.cjs", "cli.js", "cli.mjs", "main.js", "main.mjs", "server.js", "server.mjs", "run.js", "start.js", "__main__.py", "main.py", "server.py", "app.py" };
+    private static readonly HashSet<string> Plain = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "dist", "build", "lib", "bin", "src", "out", "cjs", "esm", "scripts" };
+
+    // What a runtime (node, python, ...) is running: a package name or the script's name, never its full path.
+    private static string Hint(string name, string cmd)
+    {
+        if (!Runtimes.Contains(name)) return null;
+        var t = Tokens(cmd);
+        bool java = name.Equals("java.exe", StringComparison.OrdinalIgnoreCase);
+        for (int i = 1; i < t.Count; i++)
+        {
+            string a = t[i];
+            if (a == "-m" || a == "-jar") { return i + 1 < t.Count ? Short(t[i + 1]) : null; }
+            if (ValueFlags.Contains(a)) { i++; continue; }
+            if (a.StartsWith("-") || a.StartsWith("@")  && java) continue;
+            if (a == "run" || a == "exec" || a == "x" || a == "dlx" || a == "tool") continue;
+            // A Java main class such as org.gradle.launcher.daemon.bootstrap.GradleDaemon: keep the class name
+            if (java && a.IndexOf('/') < 0 && a.IndexOf('\\') < 0 && a.IndexOf('.') > 0) { int d = a.LastIndexOf('.'); return a.Substring(d + 1); }
+            return Short(a);
+        }
+        return null;
+    }
+    // Options whose value is the next argument, so it isn't mistaken for the script
+    private static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.Ordinal)
+        { "-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-opens", "--add-exports", "-r", "--require", "--import", "--loader", "--experimental-loader", "-e", "--eval", "-c", "--with", "--from", "--python", "--project", "--directory" };
+    private static string Short(string a)
+    {
+        string s = a.Replace('\\', '/');
+        int nm = s.LastIndexOf("/node_modules/", StringComparison.OrdinalIgnoreCase);
+        if (nm >= 0)
+        {
+            var parts = s.Substring(nm + 14).Split('/');
+            s = parts[0].StartsWith("@") && parts.Length > 1 ? parts[0] + "/" + parts[1] : parts[0];
+        }
+        else
+        {
+            var parts = s.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return null;
+            int i = parts.Length - 1;
+            s = parts[i];
+            if (Generic.Contains(s))
+            {
+                int j = i - 1;
+                while (j >= 0 && Plain.Contains(parts[j])) j--;
+                if (j >= 0 && !parts[j].EndsWith(":")) s = parts[j] + "/" + s;
+            }
+        }
+        return s.Length > 60 ? s.Substring(0, 60) : s;
+    }
+
+    private static string Utility(string sub)
+    {
+        if (sub == null) return "helper";
+        if (sub.StartsWith("network.")) return "network";
+        if (sub.StartsWith("node.")) return "node service";
+        if (sub.StartsWith("audio.")) return "audio";
+        if (sub.StartsWith("video_capture.")) return "video capture";
+        if (sub.StartsWith("storage.")) return "storage";
+        if (sub.IndexOf("Decoder", StringComparison.OrdinalIgnoreCase) >= 0 || sub.StartsWith("media.")) return "media";
+        return "helper";
+    }
+
+    // The project folder of a Claude Code session, from the "cwd" in the start of its transcript.
+    private static readonly Dictionary<string, string> projCache = new Dictionary<string, string>();
+    private static readonly Dictionary<string, DateTime> projMiss = new Dictionary<string, DateTime>();
+    private static readonly Regex GuidRx =new Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static readonly Regex CwdRx = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static string Project(string session)
+    {
+        if (session == null || !GuidRx.IsMatch(session)) return null;
+        string p;
+        if (projCache.TryGetValue(session, out p)) return p;
+        DateTime miss;
+        if (projMiss.TryGetValue(session, out miss) && (DateTime.UtcNow - miss).TotalSeconds < 30) return null;
+        try
+        {
+            string root = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrEmpty(root)) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            string projects = Path.Combine(root, "projects");
+            if (Directory.Exists(projects))
+                foreach (string d in Directory.GetDirectories(projects))
+                {
+                    string f = Path.Combine(d, session + ".jsonl");
+                    if (!File.Exists(f)) continue;
+                    sessDir[session] = Path.Combine(d, session);
+                    string text;
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        var buf = new byte[262144];
+                        int n = fs.Read(buf, 0, buf.Length);
+                        text = Encoding.UTF8.GetString(buf, 0, n);
+                    }
+                    var m = CwdRx.Match(text);
+                    if (m.Success)
+                    {
+                        string cwd = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\/", "/").TrimEnd('\\', '/');
+                        p = Path.GetFileName(cwd);
+                        if (!string.IsNullOrEmpty(p)) { projCache[session] = p; return p; }
+                    }
+                }
+        }
+        catch { }
+        projMiss[session] = DateTime.UtcNow;
+        return null;
+    }
+
+    /* A session's running subagents. They run inside the session's own process, so there's no
+       process to see: Claude Code keeps a small record for each one next to the transcript
+       (<session>/subagents/agent-*.meta.json), with its type, description, model and whether it
+       has finished. That format is Claude Code's own and may change; if it does, this finds nothing. */
+    private static readonly Dictionary<string, string> sessDir = new Dictionary<string, string>();
+    private static readonly HashSet<string> doneAgents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex FinishedRx = new Regex("\"finished\"\\s*:\\s*true");
+    private static string JStr(string json, string field)
+    {
+        var m = Regex.Match(json, "\"" + field + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        return m.Success ? Regex.Unescape(m.Groups[1].Value) : null;
+    }
+    private static readonly Regex SessionRx = new Regex("\"session\":\"([0-9a-fA-F-]{36})\"");
+    private static string Agents(string info)
+    {
+        var sm = SessionRx.Match(info);
+        string dir;
+        if (!sm.Success || !sessDir.TryGetValue(sm.Groups[1].Value, out dir)) return "";
+        string sub = Path.Combine(dir, "subagents");
+        var sb = new StringBuilder();
+        int n = 0;
+        try
+        {
+            if (!Directory.Exists(sub)) return "";
+            foreach (string f in Directory.GetFiles(sub, "agent-*.meta.json"))
+            {
+                if (doneAgents.Contains(f)) continue;
+                string text;
+                using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var rd = new StreamReader(fs, Encoding.UTF8)) text = rd.ReadToEnd();
+                if (FinishedRx.IsMatch(text)) { doneAgents.Add(f); continue; }
+                // A record that's still "running" but whose transcript hasn't moved in 30 minutes is left
+                // over from a session that was stopped, not a live subagent.
+                string log = f.Substring(0, f.Length - ".meta.json".Length) + ".jsonl";
+                DateTime last = File.Exists(log) ? File.GetLastWriteTimeUtc(log) : File.GetLastWriteTimeUtc(f);
+                if ((DateTime.UtcNow - last).TotalMinutes > 30) continue;
+                string desc = JStr(text, "description");
+                if (desc != null && desc.Length > 80) desc = desc.Substring(0, 77) + "...";
+                var dm = Regex.Match(text, "\"spawnDepth\"\\s*:\\s*(\\d+)");
+                if (n > 0) sb.Append(',');
+                sb.Append("{\"type\":").Append(Esc(JStr(text, "agentType")))
+                  .Append(",\"desc\":").Append(Esc(desc))
+                  .Append(",\"model\":").Append(Esc(JStr(text, "model")))
+                  .Append(",\"bg\":").Append(JStr(text, "requestShape") == "background" ? "true" : "false")
+                  .Append(",\"depth\":").Append(dm.Success ? dm.Groups[1].Value : "1")
+                  .Append(",\"since\":").Append(UnixMs(File.GetCreationTimeUtc(f)))
+                  .Append('}');
+                if (++n >= 20) break;
+            }
+        }
+        catch { }
+        return n == 0 ? "" : ",\"agents\":[" + sb.ToString() + "]";
+    }
+
+    private static bool IsClaudeCode(string name, string path, string desc, string cmd)
+    {
+        if (cmd.IndexOf("@anthropic-ai/claude-code", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            cmd.IndexOf("@anthropic-ai\\claude-code", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (!name.Equals("claude.exe", StringComparison.OrdinalIgnoreCase) || cmd.IndexOf("--type=", StringComparison.Ordinal) >= 0) return false;
+        if (desc != null && desc.Equals("Claude Code", StringComparison.OrdinalIgnoreCase)) return true;
+        return path != null && (path.IndexOf("\\claude-code\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                path.IndexOf("\\.local\\bin\\", StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    // The extra JSON fields for one process ("" when there's nothing to say). `final` is false while a
+    // Claude Code session's project isn't known yet (its transcript may not exist yet), so it's asked again.
+    private static string Info(string name, string path, uint pid, out bool final)
+    {
+        final = true;
+        string cmd = CommandLine(pid);
+        if (cmd == null) return "";
+        var sb = new StringBuilder();
+        string type = Arg(cmd, "--type");
+        if (type != null)
+        {
+            string role = type == "renderer" ? (cmd.IndexOf("--extension-process", StringComparison.Ordinal) >= 0 ? "extension" : "renderer")
+                : type == "gpu-process" ? "gpu"
+                : type == "crashpad-handler" ? "crash reporter"
+                : type == "utility" ? Utility(Arg(cmd, "--utility-sub-type"))
+                : "helper";
+            sb.Append(",\"role\":").Append(Esc(role));
+        }
+        else if (IsClaudeCode(name, path, Describe(path), cmd))
+        {
+            string session = Arg(cmd, "--resume");
+            if (session == null) session = Arg(cmd, "--session-id");
+            if (session != null && !GuidRx.IsMatch(session)) session = null;
+            string ver = null;
+            if (path != null) { var m = Regex.Match(path, "\\\\claude-code\\\\([0-9][0-9.]*)\\\\", RegexOptions.IgnoreCase); if (m.Success) ver = m.Groups[1].Value; }
+            bool app = cmd.IndexOf("--input-format stream-json", StringComparison.Ordinal) >= 0 || cmd.IndexOf("--input-format=stream-json", StringComparison.Ordinal) >= 0;
+            string project = Project(session);
+            if (session != null && project == null) final = false;
+            sb.Append(",\"role\":\"claude code\",\"cc\":{\"from\":").Append(app ? "\"app\"" : "\"terminal\"")
+              .Append(",\"model\":").Append(Esc(Arg(cmd, "--model")))
+              .Append(",\"session\":").Append(Esc(session))
+              .Append(",\"project\":").Append(Esc(project))
+              .Append(",\"ver\":").Append(Esc(ver)).Append('}');
+        }
+        else if (IsEmulator(name))
+        {
+            string avd = Arg(cmd, "-avd");
+            if (avd == null) { var m = Regex.Match(cmd, "(?:^|\\s)@([^\\s\"]+)"); if (m.Success) avd = m.Groups[1].Value; }
+            if (avd != null)
+            {
+                sb.Append(",\"hint\":").Append(Esc(avd));
+                int ram = AvdRamMb(avd);
+                if (ram > 0) sb.Append(",\"guest\":").Append(ram);
+            }
+        }
+        else
+        {
+            string hint = Hint(name, cmd);
+            if (hint != null) sb.Append(",\"hint\":").Append(Esc(hint));
+        }
+        if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) sb.Append(",\"self\":true");
+        return sb.ToString();
+    }
+
+    /* Android emulators: the AVD a qemu/emulator process runs, and the RAM its config gives the guest.
+       That memory is held through the hypervisor, so much of it may not show in the process itself. */
+    private static bool IsEmulator(string name)
+    {
+        return name.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase) || name.Equals("emulator.exe", StringComparison.OrdinalIgnoreCase);
+    }
+    private static readonly Dictionary<string, int> avdRam = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex RamRx = new Regex("^\\s*hw\\.ramSize\\s*=\\s*(\\d+)\\s*([MmGg]?)", RegexOptions.Multiline);
+    private static int AvdRamMb(string avd)
+    {
+        int mb;
+        if (avdRam.TryGetValue(avd, out mb)) return mb;
+        mb = 0;
+        try
+        {
+            var homes = new List<string>();
+            string h = Environment.GetEnvironmentVariable("ANDROID_AVD_HOME");
+            if (!string.IsNullOrEmpty(h)) homes.Add(h);
+            h = Environment.GetEnvironmentVariable("ANDROID_USER_HOME");
+            if (!string.IsNullOrEmpty(h)) homes.Add(Path.Combine(h, "avd"));
+            homes.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android", "avd"));
+            foreach (string home in homes)
+            {
+                string cfg = Path.Combine(home, avd + ".avd", "config.ini");
+                if (!File.Exists(cfg)) continue;
+                var m = RamRx.Match(File.ReadAllText(cfg));
+                if (m.Success)
+                {
+                    mb = int.Parse(m.Groups[1].Value, IC);
+                    if (m.Groups[2].Value.Equals("G", StringComparison.OrdinalIgnoreCase)) mb *= 1024;
+                }
+                break;
+            }
+        }
+        catch { }
+        avdRam[avd] = mb;
+        return mb;
     }
 
     /* ---------- Windows memory counters (PDH) ---------- */
@@ -161,6 +506,11 @@ public static class LavaProbe
     private static volatile Deep deep;
     private static volatile List<KeyValuePair<string, uint>> targets = new List<KeyValuePair<string, uint>>();
     private static Thread deepThread;
+    // When the page or pane last asked for data. With nobody watching for a minute, the shared-memory
+    // scan waits, so an unwatched collector costs next to nothing.
+    private static long lastAsked;
+    private const long IDLE_AFTER_MS = 60000;
+    private const int SCAN_EVERY_MS = 60000;
 
     private static void DeepLoop()
     {
@@ -169,6 +519,7 @@ public static class LavaProbe
         {
             var list = targets;
             if (list.Count == 0) { Thread.Sleep(500); continue; }
+            if ((long)GetTickCount64() - Interlocked.Read(ref lastAsked) > IDLE_AFTER_MS) { Thread.Sleep(1000); continue; }
             try
             {
                 var r = new Deep(); var sw = Stopwatch.StartNew();
@@ -181,7 +532,8 @@ public static class LavaProbe
                 deep = r;
             }
             catch { }
-            Thread.Sleep(15000);
+            // Shared memory changes slowly and a scan costs about 0.4 s of CPU, so once a minute is plenty.
+            Thread.Sleep(SCAN_EVERY_MS);
         }
     }
     // Returns {private MB, shared MB (counted in full), fair share of shared MB} from the working-set page list.
@@ -307,6 +659,7 @@ public static class LavaProbe
         // the same source Task Manager uses. Offsets are the x64 SYSTEM_PROCESS_INFORMATION layout.
         var next = new Dictionary<string, long[]>();
         var nextPath = new Dictionary<string, string>();
+        var nextInfo = new Dictionary<string, string>();
         var nextTargets = new List<KeyValuePair<string, uint>>();
         bool first = true;
         int len = bufLen;
@@ -368,6 +721,14 @@ public static class LavaProbe
                         }
                     }
                     nextPath[key] = path;
+                    string info;
+                    if (!infoCache.TryGetValue(key, out info))
+                    {
+                        bool final = true;
+                        info = pid == 4 ? "" : Info(name, path, (uint)pid, out final);
+                        if (final) nextInfo[key] = info;
+                    }
+                    else nextInfo[key] = info;
                     long startMs = created > 0 ? UnixMs(DateTime.FromFileTimeUtc(created)) : 0;
                     double[] dv = null;
                     if (dp != null) dp.ByKey.TryGetValue(key, out dv);
@@ -385,6 +746,8 @@ public static class LavaProbe
                       .Append(",\"cpu\":").Append(N(pcpu))
                       .Append(",\"io\":").Append(N(pio))
                       .Append(",\"start\":").Append(startMs)
+                      .Append(info)
+                      .Append(info.IndexOf("\"role\":\"claude code\"", StringComparison.Ordinal) >= 0 ? Agents(info) : "")
                       .Append('}');
                 }
                 if (nextOff == 0) break;
@@ -395,8 +758,10 @@ public static class LavaProbe
         sb.Append("]}");
         prev = next;
         pathCache = nextPath;
+        infoCache = nextInfo;
         targets = nextTargets;
         prevWall = now;
+        Interlocked.Exchange(ref lastAsked, (long)GetTickCount64());
         if (deepThread == null)
         {
             deepThread = new Thread(DeepLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "LavaDeepScan" };

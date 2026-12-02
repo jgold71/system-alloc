@@ -71,6 +71,79 @@ Read the live data with `Invoke-RestMethod http://localhost:8765/api/stats` (Pow
   `start` (ms since 1970, UTC). For `Memory Compression`, use `ws` instead of `mem`.
 - Group processes by `name` to get apps. `msedgewebview2.exe` and `conhost.exe` belong to the app
   that started them (follow `ppid`).
+- `role` (when present) says what a Chromium/Electron process does: `renderer` (a window's content),
+  `gpu` (graphics), `network`, `node service`, `audio`, `video capture`, `storage`, `crash reporter`,
+  `extension` or `helper`. The process of that app with no `role` that the others hang off is its core.
+  `role: "claude code"` marks a Claude Code session, with `cc`: `from` (`app` or `terminal`),
+  `model`, `session` (its id), `project` (the folder it works in) and `ver`. Its `agents[]` lists the
+  subagents running inside it: `type`, `desc`, `model`, `bg` (running in the background), `depth`
+  (1 = started by the session, 2 = by another subagent) and `since` (ms since 1970).
+- `hint` (when present) is the package or script a runtime runs (node, python, java...), such as an
+  MCP server's package name. Use it to say what a node or python process is. For an Android
+  emulator (`qemu-system-*.exe`, `emulator.exe`) it's the AVD's name, and `guest` is the RAM (MB)
+  the AVD gives the guest. `self: true` marks the collector itself: never call it a leftover.
+
+## Recognise developer tools
+
+Name these by what they are, not by their exe, and group each with its helpers:
+
+| Processes | Call it | Say |
+|---|---|---|
+| `qemu-system-*.exe`, `emulator.exe`, `netsimd.exe` and their children | Android Emulator (AVD from `hint`) | Its guest RAM (`guest`) is held through the hypervisor, so part may not show in the process. |
+| `adb.exe` | Android Debug Bridge | Android Studio and the emulator keep it running. |
+| `java.exe` with `hint` GradleDaemon / GradleWorkerMain | Gradle daemon | Kept between builds; holds its memory until idle about 3 hours. |
+| `java.exe` with `hint` KotlinCompileDaemon | Kotlin compile daemon | Started by Gradle builds; stops itself when idle. |
+| `vmmemWSL`, `wsl*.exe` | WSL | Linux and Docker containers run in its VM (see `vms[]`). |
+| `Docker Desktop.exe`, `com.docker.*.exe`, `docker*.exe`, `vpnkit*` | Docker Desktop | Its containers' memory is in the WSL VM, not here. |
+
+## Keep it light
+
+If the person worries about what System Allocation itself costs: the window has **Low power** (still
+drawings, redrawn twice a second), the pane has **Calm** (`/system-alloc calm`). Both draw nothing
+while hidden or minimized, and the collector's background scan pauses when nothing has asked for data
+for a minute. `start.ps1 -Stop` stops the collector entirely.
+
+## Turn findings into actions
+
+After explaining, rank what the person could do by what it frees, biggest first, each with how
+(a command to copy where there is one). Never run these yourself unless asked:
+
+- Android emulator: close its window, or `adb emu kill`. Frees its processes plus up to its `guest` RAM.
+- Gradle: `.\gradlew --stop` in the project folder. Kotlin daemon: `Stop-Process -Id <pid>`.
+- WSL: `wsl --shutdown` (also stops Docker Desktop's engine). Frees up to the WSL VM's size.
+- Docker: quit Docker Desktop, or `docker stats --no-stream` to find heavy containers, then `docker stop <name>`.
+- Claude Code sessions that are idle (`cpu` near 0, no `agents`): archive them in the Claude app.
+- Leftover shells and Node processes (their parent is gone, not `self`): list them with PIDs, and
+  suggest `Stop-Process -Id ...` only after the person checks none is a dev server they still use.
+- Apps open for days, or that have grown steadily: restart them.
+
+The window's "Free up memory" list and the pane's section show the same list, ranked, with copy
+buttons in the window. The window can also send a desktop alert when memory stays above 90% (off
+until turned on); the pane sends one by itself while it's open.
+
+## Break down Claude
+
+When the user asks what Claude (or Claude Code) is doing or why it uses so much, or Claude is in the
+top apps, break the `claude.exe` processes down instead of giving one total:
+
+- **Windows** (`renderer`): the interface, one per window or pane. Usually the biggest part.
+- **Graphics** (`gpu`): draws the screen. High CPU here means animations or a pane that redraws.
+- **App core**: the `claude.exe` with no `role` that the others hang off.
+- **Helpers**: `network`, `node service` (the app's background services that run sessions and
+  connectors), `audio`, `video capture`, `crash reporter`.
+- **Each Claude Code session** (`role: "claude code"`): name it by `cc.project` and `cc.model`, and
+  add every process it started (follow `ppid` down from it: shells, `node` MCP servers, dev servers,
+  builds). That's what the session really costs. Name any running subagents from `agents[]`, with
+  their type, description and model. Subagents have no process of their own: they run inside the
+  session's process, so their memory and CPU are part of the session's, and there is no separate
+  figure for each.
+- **MCP servers and extensions**: other processes the desktop app started (under its `node service`
+  processes), outside any session.
+
+Say what would free what: archiving a session ends its process and its tools; closing a window or
+pane frees its renderer; the app core and helpers stay while Claude is open. Three or more sessions,
+or sessions that are idle (`cpu` near 0), are worth pointing out. The window and the pane show the
+same breakdown: click Claude in the window for "what it's made of".
 - `km`: Windows' own resident memory: `pagedRes` + `nonpaged` (kernel pools), `driverRes` +
   `codeRes` + `cacheRes` (drivers, system code, file cache), `modified` (waiting to be written),
   `hvRoot` (hypervisor).

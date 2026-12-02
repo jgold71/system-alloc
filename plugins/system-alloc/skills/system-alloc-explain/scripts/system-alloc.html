@@ -103,6 +103,31 @@ tr.sel{background:rgba(252,211,77,.08)}
 .dhead .big{font:600 20px var(--f-display)}
 .dhead span{font:12.5px var(--f-mono);color:var(--ink-2)}
 .note{color:var(--muted);font-size:12.5px;margin:0}
+.parts{display:flex;flex-direction:column;gap:6px;margin:2px 0 4px}
+.parts .pbar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--panel-2)}
+.parts .pbar div{height:100%;border-right:1px solid rgba(0,0,0,.35)}
+.parts ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 18px}
+.parts li{display:flex;align-items:baseline;gap:7px;font-size:12.5px;min-width:0}
+.parts li .nm{flex:1 1 7em;min-width:7em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.parts li b{font:600 12px var(--f-mono);flex:0 0 auto}
+.parts li small{font:11px var(--f-mono);color:var(--muted);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.parts li .sw{flex:0 0 auto}
+.pill.cc{background:rgba(217,119,87,.22);color:#f0b49c}
+.dt{color:var(--muted);font:11.5px var(--f-mono);margin-left:6px}
+.free{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.free h3{margin:0;font:600 16px var(--f-display);color:var(--ink)}
+.acts{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;counter-reset:act}
+.acts li{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:baseline;background:var(--stage);border-radius:10px;padding:9px 11px;border-left:3px solid #3fbf6a;font-size:13.5px;color:var(--ink-2)}
+.acts li::before{counter-increment:act;content:counter(act);font:600 11px var(--f-mono);color:#3fbf6a}
+.acts .at{color:var(--ink);font-weight:600}
+.acts .amb{font:600 12px var(--f-mono);color:#3fbf6a;white-space:nowrap}
+.acts .how{grid-column:2 / 4;font-size:12.5px}
+.acts .cmd{grid-column:2 / 4;display:flex;gap:8px;align-items:center;min-width:0}
+.acts .cmd code{flex:1;min-width:0;overflow:auto;white-space:nowrap;font:12px var(--f-mono);color:var(--ink);background:var(--panel-2);padding:3px 7px;border-radius:5px}
+.abtn{appearance:none;border:1px solid var(--line);background:transparent;color:var(--ink-2);font:500 12px var(--f-body);padding:4px 11px;border-radius:999px;cursor:pointer;flex:none}
+.abtn:hover{background:var(--panel-2)}
+.abtn[aria-pressed="true"]{background:#3fbf6a;color:#10210f;border-color:#3fbf6a}
+.alertrow{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:4px}
 #tip{position:fixed;pointer-events:none;z-index:30;background:rgba(22,19,17,.97);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;min-width:200px;max-width:300px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
 .tt-h{display:flex;gap:7px;align-items:center;font-weight:600;font-size:13.5px}
 .tt-d{color:var(--muted);font-size:12px;margin-bottom:4px}
@@ -133,6 +158,7 @@ tr.sel{background:rgba(252,211,77,.08)}
         <div class="ctrls">
           <div class="toggle" role="tablist" aria-label="View"><button type="button" role="tab" data-view="blob" aria-pressed="true" aria-selected="true">Blob</button><button type="button" role="tab" data-view="orb" aria-pressed="false" aria-selected="false">Orbit</button><button type="button" role="tab" data-view="blox" aria-pressed="false" aria-selected="false">Blox</button></div>
           <div class="toggle" role="group" aria-label="How app memory is counted"><button type="button" data-fair="1" aria-pressed="true">With shared</button><button type="button" data-fair="0" aria-pressed="false">Own only</button></div>
+          <div class="toggle" role="group" aria-label="Animation"><button type="button" id="lowBtn" aria-pressed="false" title="Still drawings, redrawn twice a second, and data every 2 seconds: the lightest way to keep this open">Low power</button></div>
         </div></div>
       <div class="stage">
         <canvas id="lamp" role="img" aria-label="Blob view of apps: size is memory, height is CPU, sparks are I/O"></canvas>
@@ -146,11 +172,17 @@ tr.sel{background:rgba(252,211,77,.08)}
       <div class="bar" id="bar" aria-label="Memory breakdown"></div>
       <div class="legend" id="legend"></div>
       <ul class="finds" id="finds"></ul>
+      <div class="free" id="free" hidden>
+        <div class="phead"><div><h3 id="freeTitle">Free up memory</h3><p class="sub">Ranked by what each frees. Nothing here is done for you: copy a command to run it yourself.</p></div></div>
+        <ol class="acts" id="acts"></ol>
+      </div>
+      <div class="alertrow"><button type="button" class="abtn" id="alertBtn" aria-pressed="false">Alert me when memory stays above 90%</button><span class="note" id="alertNote"></span></div>
     </section>
 
     <section class="panel">
       <div class="dhead" id="dhead"><span class="big">Pick an app</span></div>
       <p class="note" id="dnote">Click a blob, a bar segment or a row in the list.</p>
+      <div class="parts" id="dparts" hidden></div>
       <div class="tablewrap"><table><thead><tr><th>Process</th><th>PID</th><th>Own</th><th>Shared</th><th>CPU</th><th>I/O</th><th>Started</th><th>Started by</th></tr></thead><tbody id="dbody"></tbody></table></div>
     </section>
 
@@ -165,7 +197,17 @@ tr.sel{background:rgba(252,211,77,.08)}
 <script>
 (() => {
 'use strict';
-const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* Its own cost. Normally the views animate at 30 frames a second. Low power (or the system's reduce-motion
+   setting) drops the wobble and sparks and redraws twice a second. Hidden or minimized, nothing is drawn and
+   the page asks for data every 15 seconds, only to keep the leak watch and the alert going. */
+const RM_SYS = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// ?low=1 (start.ps1 -LowPower) turns low power on; ?low=0 turns it off. Either way it's remembered.
+const LOW_ARG = new URLSearchParams(location.search).get('low');
+if(LOW_ARG === '1' || LOW_ARG === '0') localStorage.setItem('sa-low', LOW_ARG);
+let LOW = localStorage.getItem('sa-low') === '1';
+let RM = RM_SYS || LOW;
+const FRAME_MS = () => LOW ? 500 : 1000/30;
+const POLL_MS = () => document.hidden ? 15000 : LOW ? 2000 : 1000;
 const PAL = ['#3987e5','#d95926','#199e70','#c98500','#d55181','#0ca30c','#9085e9'];
 const GRAY = '#8a8178';
 const C = {stage:'#242120', ink:'#f3e8da', ink2:'#cdbba6', muted:'#9d8d7b', hot:'#fcd34d'};
@@ -188,42 +230,130 @@ const mixB = (h,k,a=1) => { const [r,g,b]=rgb(h); return `rgba(${Math.round(r*(1
 
 /* ---------- state ---------- */
 let S = null, groups = new Map(), order = [], slots = new Map();
-let lastAt = 0, ph = 1, t = 0, lastSlots = 0, lastFinds = 0, lastList = 0;
+let lastAt = 0, ph = 1, t = 0, lastSlots = 0, lastFinds = 0, lastList = 0, lastDetail = 0;
 let selected = null, hoverKey = null, FAIR = true;
 const V = (g,m) => g.prev[m] + (g.cur[m]-g.prev[m])*ph;
 const colorOf = g => slots.has(g.key) ? PAL[slots.get(g.key)] : GRAY;
 const label = g => g.key === 'memory compression' ? 'Compressed memory'
   : (g.desc && g.desc.length <= 30 ? g.desc : g.exe.replace(/\.exe$/i,''));
 
+/* ---------- what each process is (the same rules as the pane's model.ts) ---------- */
+const ROLE_NAMES = {renderer:'window', extension:'extension', gpu:'graphics', network:'network', 'node service':'background service',
+  audio:'audio', 'video capture':'video capture', storage:'storage', media:'media', 'crash reporter':'crash reporter', helper:'helper', 'claude code':'Claude Code'};
+const CHROMIUM = new Set(Object.values(ROLE_NAMES).filter(r => r !== 'Claude Code'));
+const isClaude = p => p.name.toLowerCase() === 'claude.exe' || p.role === 'claude code';
+/* Developer tools, recognised by process and named. absorb: whatever it starts counts toward it. */
+const JAVA = /^javaw?\.exe$/i;
+const DEV = [
+  {key:'android emulator', label:'Android Emulator', absorb:true, test: p => /^(qemu-system-[^.]+|emulator|emulator64-[^.]+|netsimd)\.exe$/i.test(p.name),
+    note:"An Android emulator. The RAM its AVD gives the guest is held through the hypervisor, so part of it doesn't show in its process."},
+  {key:'adb', label:'Android Debug Bridge', absorb:false, test: p => /^adb\.exe$/i.test(p.name),
+    note:'The Android Debug Bridge server, which Android Studio and the emulator keep running.'},
+  {key:'gradle', label:'Gradle daemon', absorb:false, test: p => JAVA.test(p.name) && /GradleDaemon|GradleWorkerMain|gradle-daemon|GradleMain|gradle-launcher/i.test(p.hint || ''),
+    note:'Gradle keeps daemons running between builds, and each holds its memory until it has been idle for about 3 hours.'},
+  {key:'kotlin daemon', label:'Kotlin compile daemon', absorb:false, test: p => JAVA.test(p.name) && /KotlinCompileDaemon|kotlin-daemon/i.test(p.hint || ''),
+    note:"Kotlin's compile daemon, started by Gradle builds. It stops by itself after it has been idle for a while."},
+  {key:'wsl', label:'WSL', absorb:false, test: p => /^(wsl|wslhost|wslservice|wslrelay)\.exe$/i.test(p.name) || /^vmmemwsl$/i.test(p.name),
+    note:'Windows Subsystem for Linux. Linux apps and Docker containers run inside its virtual machine, which holds their memory.'},
+  {key:'docker', label:'Docker Desktop', absorb:true, test: p => /^(docker desktop|com\.docker\.[^.]+|docker|docker-[^.]+|dockerd|vpnkit[^.]*)\.exe$/i.test(p.name),
+    note:'Docker Desktop. Its containers run inside the WSL VM, so their memory shows there, not here.'}
+];
+const devOf = p => DEV.find(d => d.test(p));
+function modelName(m){
+  if(!m) return '';
+  const big = /\[1m\]/i.test(m) ? ' (1M)' : '', id = m.replace(/\[1m\]/i,'').replace(/^claude-/,'');
+  const r = /^([a-z]+)-(\d+)(?:-(\d+))?/i.exec(id), cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+  return r ? `${cap(r[1])} ${r[2]}${r[3] !== undefined && r[3].length <= 2 ? '.'+r[3] : ''}${big}` : cap(id) + big;
+}
+function sessionName(cc, pid){
+  if(!cc) return `Claude Code (PID ${pid})`;
+  const where = cc.project || (cc.session ? `session ${cc.session.slice(0,8)}` : cc.from === 'terminal' ? 'in a terminal' : `PID ${pid}`);
+  const m = modelName(cc.model);
+  return `Claude Code · ${where}${m ? ` (${m})` : ''}`;
+}
+const PART_OF = {
+  window:['Windows','The interface: drawing pages, conversations and panes.'],
+  extension:['Extensions','Browser-style extensions.'],
+  graphics:['Graphics','Draws the screen. Busy during animations, scrolling, video, and panes that redraw.'],
+  'app core':['App core','Runs the app and coordinates the other processes.'],
+  'web view':['Web views','Embedded web pages the app shows.'],
+  console:['Consoles','Console windows for commands it runs.'],
+  'MCP server or extension':['MCP servers & extensions','Tools the app started for itself, such as MCP servers and desktop extensions.']
+};
+const HELPERS = new Set(['network','background service','audio','video capture','storage','media','crash reporter','helper','helper process']);
+/* 'running 2 subagents: web-fetch "Check docs" (Haiku 5.5), ...' Subagents run inside their session's process. */
+function agentsText(agents, max = 3){
+  if(!agents || !agents.length) return '';
+  const one = a => { const m = modelName(a.model); return `${esc(a.type || 'agent')}${a.desc ? ` "${esc(a.desc)}"` : ''}${m ? ` (${esc(m)})` : ''}${a.bg ? ' in the background' : ''}`; };
+  return `running ${agents.length === 1 ? 'a subagent' : `${agents.length} subagents`}: ${agents.slice(0,max).map(one).join(', ')}${agents.length > max ? `, and ${agents.length-max} more` : ''}`;
+}
+/* What an app's memory is made of. Claude Code sessions each get their own slice, tools included. */
+function partsOf(g){
+  const parts = new Map(), sessions = new Map(g.procs.filter(m => m.role === 'Claude Code').map(m => [m.pid, m.detail]));
+  const add = (name, note, m) => { let p = parts.get(name); if(!p){ p = {name, note, mem:0, cpu:0, io:0, n:0, cc: name.startsWith('Claude Code'), agents:[]}; parts.set(name,p); } p.mem += m.mem; p.cpu += m.cpu; p.io += m.io; p.n++; if(m.agents) p.agents.push(...m.agents); };
+  for(const m of g.procs){
+    if(m.sess != null && sessions.has(m.sess)){ add(sessions.get(m.sess), 'A Claude Code session with the shells, MCP servers and commands it started.', m); continue; }
+    if(HELPERS.has(m.role)){ add('Helpers', 'Network, audio, background services and the crash reporter.', m); continue; }
+    const def = PART_OF[m.role];
+    if(def){ add(def[0], def[1], m); continue; }
+    // A runtime's processes split by what each runs: node by package, java by main class
+    if(m.detail && (!m.role || m.role === 'tool')){ add(m.detail, '', m); continue; }
+    add(m.role === 'tool' ? 'Tools' : 'Other processes', '', m);
+  }
+  return [...parts.values()].sort((a,b) => b.mem - a.mem);
+}
+
 function ingest(s){
   ph = clamp((performance.now()-lastAt)/1000);
   const byPid = new Map(); for(const p of s.procs) byPid.set(p.pid,p);
+  const up = q => { const qp = byPid.get(q.ppid); return qp && !(qp.start > q.start + 1000) ? qp : null; };
   const fresh = new Map();
   for(const p of s.procs){
     const ln = p.name.toLowerCase();
     const par = byPid.get(p.ppid);
     const orphan = !par || (par.start && p.start && par.start > p.start + 1000);
-    let o = p, role = '';
+    let o = p, role = p.role ? (ROLE_NAMES[p.role] || p.role) : '';
+    const detail = p.role === 'claude code' ? sessionName(p.cc, p.pid) : (p.hint || '');
+    let sess = p.role === 'claude code' ? p.pid : null;
     if(HOSTS.has(ln)){
       let q = orphan ? null : par, guard = 0;
-      while(q && HOSTS.has(q.name.toLowerCase()) && guard++ < 25){ const qp = byPid.get(q.ppid); q = qp && !(qp.start > q.start + 1000) ? qp : null; }
+      while(q && HOSTS.has(q.name.toLowerCase()) && guard++ < 25) q = up(q);
       if(q){ o = q; role = ln === 'msedgewebview2.exe' ? 'web view' : 'console'; }
     }
-    const key = o.name.toLowerCase().replace(/\.exe$/,'');
+    // A developer tool, or something one of them started (the emulator's helpers, Docker's backends)
+    let dev = devOf(p) || (o !== p ? devOf(o) : undefined);
+    if(!dev && !orphan){
+      let q = par, guard = 0;
+      while(q && guard++ < 12){ const d = devOf(q); if(d){ if(d.absorb) dev = d; break; } q = up(q); }
+    }
+    // Started by Claude: count it toward Claude, under the Claude Code session that started it
+    if(!dev && !isClaude(p) && !orphan){
+      let q = par, guard = 0;
+      while(q && guard++ < 30){ if(q.role === 'claude code' && sess == null) sess = q.pid; if(isClaude(q)) break; q = up(q); }
+      if(q && isClaude(q)){ o = q; if(role !== 'console' && role !== 'web view') role = sess != null ? 'tool' : 'MCP server or extension'; }
+      else sess = null;
+    }
+    const key = dev ? dev.key : o.role === 'claude code' ? 'claude' : o.name.toLowerCase().replace(/\.exe$/,'');
     let g = fresh.get(key);
-    if(!g){ g = {key, exe:o.name, desc:null, best:-1, mem:0, own:0, sh:0, cpu:0, io:0, n:0, procs:[], oldest:0}; fresh.set(key,g); }
+    if(!g){ g = {key, exe: dev ? p.name : o.role === 'claude code' ? 'claude.exe' : o.name, desc: dev ? dev.label : null, best: dev ? Infinity : -1, mem:0, own:0, sh:0, cpu:0, io:0, n:0, procs:[], oldest:0, dev: dev ? dev.note : null}; fresh.set(key,g); }
+    if(dev && !devOf(p) && !role) role = 'helper process';
     const own = p.name === 'Memory Compression' ? p.ws : p.mem;
     const scanned = p.shared != null, sh = scanned ? p.shared : 0;
     const mem = own + (FAIR ? sh : 0);
     g.mem += mem; g.own += own; g.sh += sh; g.cpu += p.cpu; g.io += p.io; g.n++;
     if(p.start && (!g.oldest || p.start < g.oldest)) g.oldest = p.start;
-    if(o === p && p.desc && own > g.best){ g.desc = p.desc; g.best = own; }
-    g.procs.push({pid:p.pid, name:p.name, mem, own, sh, scanned, cpu:p.cpu, io:p.io, start:p.start, role, orphan, parent: orphan ? null : par.name});
+    if(o === p && p.desc && !p.role && own > g.best){ g.desc = p.desc; g.best = own; }
+    g.procs.push({pid:p.pid, ppid:p.ppid, name:p.name, mem, own, sh, scanned, cpu:p.cpu, io:p.io, start:p.start, role, detail, sess, agents: p.agents || [], guest: p.guest || 0, self: !!p.self, orphan, parent: orphan ? null : par.name});
+  }
+  // The process the others hang off (Chromium/Electron's browser process) is the app's core
+  for(const g of fresh.values()){
+    const typed = new Set(g.procs.filter(m => CHROMIUM.has(m.role)).map(m => m.ppid));
+    for(const m of g.procs) if(!m.role && m.name.toLowerCase() === g.exe.toLowerCase() && typed.has(m.pid)) m.role = 'app core';
   }
   for(const [k,g] of fresh){
     const cur = {mem:g.mem, cpu:g.cpu, io:g.io}, old = groups.get(k);
     if(old){ old.prev = {mem:V(old,'mem'), cpu:V(old,'cpu'), io:V(old,'io')}; old.cur = cur;
-      Object.assign(old, {exe:g.exe, desc:g.desc || old.desc, own:g.own, sh:g.sh, n:g.n, procs:g.procs, oldest:g.oldest, gone:0}); }
+      Object.assign(old, {exe:g.exe, desc:g.desc || old.desc, own:g.own, sh:g.sh, n:g.n, procs:g.procs, oldest:g.oldest, dev:g.dev, gone:0}); }
     else groups.set(k, {...g, prev:{...cur}, cur, gone:0});
   }
   for(const [k,g] of groups) if(!fresh.has(k)){
@@ -236,8 +366,11 @@ function ingest(s){
   if(now - lastSlots > 5000){ assignSlots(); lastSlots = now; }
   if(!selected && order.length) selected = order[0].key;
   for(const g of groups.values()){ g.hot = g.cur.cpu > 3 ? (g.hot||0)+1 : 0; g.ioHot = g.cur.io > 2 ? (g.ioHot||0)+1 : 0; }
-  renderTotals(); renderBar(); renderDetail(); updateAlerts();
-  if(now - lastFinds > 5000){ renderFinds(); lastFinds = now; }
+  track(now); checkAlert(now);
+  if(document.hidden){ lastFinds = 0; lastList = 0; lastDetail = 0; return; }   // nothing to draw for; catch up when shown
+  renderTotals(); renderBar(); updateAlerts();
+  if(now - lastDetail > (LOW ? 4000 : 2000)){ renderDetail(); lastDetail = now; }
+  if(now - lastFinds > 5000){ renderFinds(); renderActions(); lastFinds = now; }
   if(now - lastList > 2000){ renderList(); lastList = now; }
 }
 function assignSlots(){
@@ -314,10 +447,128 @@ function renderBar(){
 function onPick(e){ const el = e.target.closest('[data-k]'); if(!el) return; const k = el.dataset.k; if(groups.has(k)){ selected = k; renderDetail(); renderList(); } }
 $('bar').addEventListener('click', onPick); $('legend').addEventListener('click', onPick);
 
+/* Own memory of every process with this exe name, wherever it was grouped */
+const procsNamed = exe => order.flatMap(g => g.procs).filter(m => m.name.toLowerCase().replace(/\.exe$/,'') === exe);
+const ownOf = exe => procsNamed(exe).reduce((a,m)=>a+m.own,0);
+const hasProc = exe => procsNamed(exe).length > 0;
+function emulators(){
+  const g = groups.get('android emulator'); if(!g || g.gone) return [];
+  return g.procs.filter(m => /^qemu-system/i.test(m.name)).map(m => ({avd: m.detail || 'an AVD', guest: m.guest, visible: m.own}));
+}
+
+/* ---------- turning findings into actions (the same rules as the pane's model.ts) ---------- */
+// Each app's own memory over the last 90 minutes, for spotting steady growth, and how long each has been idle
+const tracker = {hist:new Map(), idle:new Map(), lastT:0};
+function track(now){
+  const dt = tracker.lastT ? Math.min(60, (now - tracker.lastT)/1000) : 0; tracker.lastT = now;
+  const keys = new Set(order.map(g => g.key));
+  for(const g of order){
+    tracker.idle.set(g.key, g.cur.cpu < .3 ? (tracker.idle.get(g.key)||0) + dt : 0);
+    let h = tracker.hist.get(g.key); if(!h){ h = []; tracker.hist.set(g.key, h); }
+    if(!h.length || now - h[h.length-1].t >= 30000){ h.push({t:now, mem:g.own}); while(h.length && now - h[0].t > 90*60000) h.shift(); }
+  }
+  for(const k of [...tracker.hist.keys()]) if(!keys.has(k)){ tracker.hist.delete(k); tracker.idle.delete(k); }
+}
+const NO_LEAK = new Set(['system','memory compression','wsl','android emulator','vmmem']);
+function leaks(){
+  const out = [];
+  for(const g of order){
+    const h = tracker.hist.get(g.key); if(!h || h.length < 10 || NO_LEAK.has(g.key)) continue;
+    const mins = (h[h.length-1].t - h[0].t)/60000; if(mins < 15) continue;
+    const third = Math.floor(h.length/3), avg = a => a.reduce((s,p)=>s+p.mem,0)/a.length;
+    const a = avg(h.slice(0,third)), b = avg(h.slice(third,2*third)), c = avg(h.slice(2*third));
+    const low = Math.min(...h.slice(0,third).map(p=>p.mem)), high = Math.max(...h.map(p=>p.mem)), last = h[h.length-1].mem;
+    if(a < b && b < c && last >= high*.95 && last - low >= 300 && last >= low*1.3) out.push({key:g.key, from:low, to:last, mins:Math.round(mins)});
+  }
+  return out;
+}
+// Windows' own processes, never suggested for closing
+const QUIET = /^(system|registry|memory compression|secure system|dwm|explorer|svchost|csrss|lsass|services|wininit|winlogon|smss|fontdrvhost|searchhost|searchindexer|startmenuexperiencehost|shellexperiencehost|textinputhost|ctfmon|sihost|taskhostw|runtimebroker|msmpeng|nissrv|mpdefendercoreservice|.*svc|.*service|vmmem.*|audiodg|spoolsv|dllhost|wmiprvse|lockapp|widgets|widgetservice|phoneexperiencehost|idle)$/i;
+/* What the person can do, what each frees and how. Nothing here is ever done for them. */
+function actions(){
+  const s = S, out = [], get = k => { const g = groups.get(k); return g && !g.gone ? g : null; };
+  const emu = get('android emulator');
+  if(emu){ const es = emulators(), extra = es.reduce((a,e)=>a+Math.max(0,e.guest-e.visible),0);
+    out.push({title:`Close the Android emulator${es.length ? ` (${es.map(e=>e.avd).join(', ')})` : ''}`, mb:emu.cur.mem + extra, upTo: extra > 0,
+      how:"Close its window when you aren't testing on it, or stop it from a terminal.", cmd:'adb emu kill'}); }
+  const gr = get('gradle');
+  if(gr && gr.cur.mem > 100) out.push({title:`Stop ${gr.n === 1 ? 'the Gradle daemon' : `${gr.n} Gradle daemons`}`, mb:gr.cur.mem, upTo:false,
+    how:`${gr.n === 1 ? 'It starts' : 'They start'} again with your next build. Run this in your project folder; it stops the daemons of that Gradle version.`, cmd:'.\\gradlew --stop'});
+  const kt = get('kotlin daemon');
+  if(kt && kt.cur.mem > 100) out.push({title:'Stop the Kotlin compile daemon', mb:kt.cur.mem, upTo:false, how:'Your next build starts it again.', cmd:`Stop-Process -Id ${kt.procs.map(m=>m.pid).join(',')}`});
+  const wsl = get('wsl');
+  if(wsl && hasProc('vmmemwsl')){ const vm = (s.vms||[]).filter(v => /^[0-9a-f-]{36}$/i.test(v.name)).reduce((a,v)=>a+v.mb,0);
+    out.push({title:'Shut down WSL', mb:Math.max(vm, wsl.cur.mem), upTo:true, how:`This stops every Linux distro${get('docker') ? " and Docker Desktop's engine" : ''}. They start again the next time you use them.`, cmd:'wsl --shutdown'}); }
+  const dk = get('docker');
+  if(dk && dk.cur.mem > 150) out.push({title:'Quit Docker Desktop', mb:dk.cur.mem, upTo:true,
+    how:'Quit it from its tray icon: its containers stop and the WSL VM can give their memory back. To see which containers use the most first:', cmd:'docker stats --no-stream'});
+  const cl = get('claude');
+  if(cl){ const ss = partsOf(cl).filter(p => p.cc), idle = ss.filter(p => p.cpu < .5 && !p.agents.length);
+    if(ss.length >= 2 && idle.length) out.push({title:'Archive idle Claude Code sessions', mb:idle.reduce((a,p)=>a+p.mem,0), upTo:false,
+      how:`${idle.length} of ${ss.length} sessions are idle right now: ${idle.map(p=>p.name.replace(/^Claude Code · /,'')).join(', ')}. Archive the ones you're done with in the Claude app; each takes its tools with it.`, cmd:null}); }
+  const left = order.flatMap(g => g.procs).filter(m => m.orphan && !m.self && LEFTOVER.has(m.name.toLowerCase())), leftMb = left.reduce((a,m)=>a+m.own,0);
+  if(left.length >= 2 && leftMb >= 50) out.push({title:`Stop ${left.length} leftover shell and Node processes`, mb:leftMb, upTo:false,
+    how:`The terminal or tool that started them has closed: ${left.slice(0,6).map(m=>`${m.name}${m.detail?` (${m.detail})`:''} PID ${m.pid}`).join(', ')}${left.length>6?', ...':''}. Check none is something you still use, such as a dev server.`,
+    cmd:`Stop-Process -Id ${left.map(m=>m.pid).join(',')}`});
+  for(const l of leaks()){ const g = get(l.key); if(g) out.push({title:`Restart ${label(g)}`, mb:l.to-l.from, upTo:false,
+    how:`It grew from ${fmtMB(l.from)} to ${fmtMB(l.to)} in ${l.mins} minutes and is still growing. If it isn't doing more work, that can be a leak, and restarting it gives the memory back.`, cmd:null}); }
+  for(const g of order.filter(x => x.cur.mem > 700 && x.oldest && Date.now()-x.oldest > 3*86400000 && !QUIET.test(x.key) && !x.dev && x.key !== 'claude'))
+    out.push({title:`Restart ${label(g)}`, mb:g.cur.mem, upTo:true, how:`It has been open since ${fmtDate(g.oldest)}, and long-running apps build up memory they no longer need.`, cmd:null});
+  for(const g of order){ const idle = tracker.idle.get(g.key)||0;
+    if(g.cur.mem >= 800 && idle >= 600 && !QUIET.test(g.key) && g.key !== 'claude' && !g.dev)
+      out.push({title:`Quit ${label(g)} if you're not using it`, mb:g.cur.mem, upTo:false, how:`It has been idle for ${fmtDur(Math.round(idle))}.`, cmd:null}); }
+  const best = new Map(); for(const a of out){ const b = best.get(a.title); if(!b || a.mb > b.mb) best.set(a.title, a); }
+  return [...best.values()].filter(a => a.mb >= 50).sort((a,b) => b.mb - a.mb).slice(0,6);
+}
+function renderActions(){
+  const acts = actions(), box = $('free');
+  if(!acts.length){ box.hidden = true; return; }
+  box.hidden = false;
+  const total = acts.reduce((a,x)=>a+x.mb,0);
+  $('freeTitle').textContent = `Free up memory: ${acts.some(a=>a.upTo) ? 'up to' : 'about'} ${fmtMB(total)}`;
+  $('acts').innerHTML = acts.map(a => `<li><span class="at">${esc(a.title)}</span><span class="amb">${a.upTo ? 'up to ' : '~'}${fmtMB(a.mb)}</span><span class="how">${esc(a.how)}</span>`
+    + (a.cmd ? `<span class="cmd"><code>${esc(a.cmd)}</code><button type="button" class="abtn" data-copy="${esc(a.cmd)}">Copy</button></span>` : '') + '</li>').join('');
+}
+$('acts').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-copy]'); if(!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; } catch { b.textContent = 'Select and copy'; }
+  setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+});
+
+/* High-memory alert: memory at 90% or more for a minute sends one desktop notification, then waits until it
+   drops below 85% (and 30 minutes pass) before another. Off until the person turns it on. */
+const memAlert = {on: localStorage.getItem('sa-alert') === '1', highSince:0, armed:true, lastAt:0};
+function renderAlertBtn(){
+  const b = $('alertBtn'); b.setAttribute('aria-pressed', memAlert.on);
+  b.textContent = memAlert.on ? 'Alerting when memory stays above 90%' : 'Alert me when memory stays above 90%';
+  $('alertNote').textContent = memAlert.on && 'Notification' in window && Notification.permission === 'denied' ? 'Notifications are blocked for this page, so the alert shows here instead.' : '';
+}
+$('alertBtn').addEventListener('click', async () => {
+  memAlert.on = !memAlert.on; localStorage.setItem('sa-alert', memAlert.on ? '1' : '0');
+  if(memAlert.on && 'Notification' in window && Notification.permission === 'default'){ try { await Notification.requestPermission(); } catch {} }
+  renderAlertBtn();
+});
+renderAlertBtn();
+function checkAlert(now){
+  const s = S, pct = (s.total - s.avail)/s.total*100;
+  if(pct < 85){ memAlert.highSince = 0; memAlert.armed = true; return; }
+  if(pct < 90){ memAlert.highSince = 0; return; }
+  if(!memAlert.highSince) memAlert.highSince = now;
+  if(!memAlert.on || !memAlert.armed || now - memAlert.highSince < 60000 || now - memAlert.lastAt < 30*60000) return;
+  memAlert.armed = false; memAlert.lastAt = now;
+  const best = actions()[0];
+  const text = `Memory has been at ${Math.round(pct)}% for a minute. Biggest: ${order.slice(0,3).map(g => `${label(g)} ${fmtMB(g.cur.mem)}`).join(', ')}.`
+    + (best ? ` Quickest win: ${best.title.charAt(0).toLowerCase()+best.title.slice(1)} (frees ${best.upTo ? 'up to' : 'about'} ${fmtMB(best.mb)}).` : '');
+  if('Notification' in window && Notification.permission === 'granted'){ try { new Notification('Memory is running out', {body:text}); return; } catch {} }
+  $('alertNote').textContent = text;
+}
+
 function renderFinds(){
   const s = S, inUse = s.total - s.avail, pct = Math.round(inUse/s.total*100), out = [];
   const top = order.slice(0,3);
   out.push(['info', `<b>${pct}% in use</b> is ${fmtMB(inUse)} of the ${fmtMB(s.total)} Windows can use. The biggest users are ${top.map(g=>`<b>${esc(label(g))}</b> (${fmtMB(g.cur.mem)}, ${g.n} processes)`).join(', ')}.`]);
+  const cl = groups.get('claude');
+  if(cl && !cl.gone && cl.cur.mem > 300) out.push(...claudeFinds(cl));
   const A = accounting();
   if(A){
     if(s.deep){ const all = s.deep.scanned + s.deep.skipped;
@@ -326,8 +577,9 @@ function renderFinds(){
         : `<b>Admin mode is off.</b> Shared memory is measured for your own ${s.deep.scanned} processes, not the ${s.deep.skipped} services and system processes. Run the collector from an admin PowerShell to include them.`]); }
     else out.push(['info', 'Measuring shared memory. The first scan takes a few seconds.']);
     if(A.locked > 1024){
-      const vms = (s.vms||[]).map(v => { const wsl = /^[0-9a-f-]{36}$/i.test(v.name) && groups.has('vmmemwsl'); const g = groups.get(wsl ? 'vmmemwsl' : 'vmmem');
-        return {name: wsl ? 'the WSL / Docker VM' : v.name, mb:v.mb, vis: g ? g.own : 0, wsl}; });
+      const vms = (s.vms||[]).map(v => { const wsl = /^[0-9a-f-]{36}$/i.test(v.name) && hasProc('vmmemwsl');
+        return {name: wsl ? 'the WSL / Docker VM' : v.name, mb:v.mb, vis: ownOf(wsl ? 'vmmemwsl' : 'vmmem'), wsl}; });
+      for(const e of emulators()) if(e.guest > e.visible) vms.push({name:`the Android emulator (${e.avd})`, mb:e.guest, vis:e.visible, wsl:false});
       let h = `<b>${fmtMB(A.locked)} is in use but sits in no process, pool or cache.</b> That's memory a driver or virtual machine holds directly.`;
       if(!s.admin) h += ' Part of it may be shared memory inside services, which admin mode measures.';
       if(vms.length) h += ' Your VMs: ' + vms.map(v => `<b>${esc(v.name)}</b> is sized at ${fmtMB(v.mb)} with ${fmtMB(v.vis)} showing in its process`).join('; ')
@@ -346,20 +598,51 @@ function renderFinds(){
   if(s.knonpaged > 1400) out.push(['why', `Drivers hold <b>${fmtMB(s.knonpaged)}</b> of non-paged memory, which is high (under 1 GB is typical). VPN, endpoint security and virtualization drivers are the usual sources.`]);
   for(const g of order){ const wv = g.procs.filter(p => p.role === 'web view'); if(wv.length >= 8)
     out.push(['why', `<b>${esc(label(g))}</b> runs <b>${wv.length} hidden web-view processes</b> using ${fmtMB(wv.reduce((a,p)=>a+p.mem,0))}.`]); }
-  const left = []; for(const g of order) for(const p of g.procs) if(p.orphan && LEFTOVER.has(p.name.toLowerCase())) left.push(p);
-  if(left.length >= 3) out.push(['fix', `<b>${left.length} leftover shell and Node processes</b> are still running after the window or tool that started them closed (${fmtMB(left.reduce((a,p)=>a+p.mem,0))}). These often come from closed terminals and AI tool sessions.`]);
   if(s.commit > s.installed) out.push(['info', `Apps have reserved <b>${fmtMB(s.commit)}</b>, more than the ${fmtMB(s.installed)} installed, so Windows backs the rest with the page file on disk.`]);
   out.push(['info', `The other <b>${fmtMB(s.avail)}</b> is cache and free memory Windows hands back the moment an app asks, so it isn't counted as in use.`]);
   $('finds').innerHTML = out.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('');
+}
+/* Claude, part by part: the app's windows, graphics and helpers, and each Claude Code session with its tools */
+function claudeFinds(g){
+  const parts = partsOf(g), ss = parts.filter(p => p.cc), rest = parts.filter(p => !p.cc && p.mem >= 5), out = [];
+  let h = `<b>${esc(label(g))}</b> is using <b>${fmtMB(g.cur.mem)}</b> across ${g.n} processes`;
+  if(rest.length) h += ': ' + rest.map(p => `${esc(p.name.toLowerCase())} ${fmtMB(p.mem)}`).join(', ');
+  h += '.';
+  if(ss.length){
+    const total = ss.reduce((a,p)=>a+p.mem,0);
+    h += ` ${ss.length === 1 ? 'One Claude Code session uses' : `${ss.length} Claude Code sessions use`} <b>${fmtMB(total)}</b>: `
+      + ss.map(p => { const bits = [p.n > 1 ? `with ${p.n-1} tool process${p.n===2?'':'es'}` : '', agentsText(p.agents)].filter(Boolean);
+          return `<b>${esc(p.name.replace(/^Claude Code · /,''))}</b> ${fmtMB(p.mem)}${bits.length ? ` (${bits.join('; ')})` : ''}`; }).join('; ') + '.';
+    if(ss.some(p => p.agents.length)) h += " Subagents run inside their session's process, so their memory and CPU are part of the session's.";
+  }
+  h += ` Click <b>${esc(label(g))}</b> for its parts.`;
+  out.push(['info', h]);
+  if(ss.length >= 3){
+    const idle = ss.filter(p => p.cpu < .5);
+    out.push(['fix', `<b>${ss.length} Claude Code sessions</b> are running, using ${fmtMB(ss.reduce((a,p)=>a+p.mem,0))}. Each open session keeps its process and its tools in memory${idle.length ? `, and ${idle.length} of them ${idle.length===1?'is':'are'} idle right now` : ''}. Archiving sessions you're done with gives that back.`]);
+  }
+  const tools = ss.reduce((a,p)=>a+Math.max(0,p.n-1),0);
+  if(tools >= 8) out.push(['fix', `Claude Code sessions have <b>${tools} tool processes</b> still running (shells, MCP servers, dev servers or watchers). Long-running ones keep their memory until the session ends.`]);
+  return out;
 }
 function renderDetail(){
   const g = groups.get(selected); if(!g){ return; }
   $('dhead').innerHTML = `<span class="sw" style="--c:${colorOf(g)}"></span><span class="big">${esc(label(g))}</span><span>${esc(g.exe)}</span><span>${g.n} processes · ${fmtMB(g.own)} own + ${fmtMB(g.sh)} shared · ${fmtCpu(g.cur.cpu)} CPU · ${fmtIO(g.cur.io)}</span>`;
   const wv = g.procs.filter(p=>p.role==='web view').length;
   $('dnote').textContent = (g.oldest ? `Oldest process started ${fmtDate(g.oldest)} (${ago(g.oldest)} ago). ` : '') + (wv ? `Includes ${wv} web-view helpers it owns.` : '');
+  // What it's made of: windows, graphics, each Claude Code session with its tools...
+  const parts = partsOf(g), dp = $('dparts');
+  if(parts.length >= 2 && g.mem > 0){
+    const sum = parts.reduce((a,p)=>a+p.mem,0) || 1, base = colorOf(g);
+    const col = (p,i) => p.cc ? '#d97757' : mixW(base, Math.min(.75, i*.16));
+    dp.hidden = false;
+    dp.innerHTML = `<div class="pbar">${parts.map((p,i) => `<div style="flex:0 0 ${(p.mem/sum*100).toFixed(2)}%;background:${col(p,i)}" title="${esc(p.name)}: ${fmtMB(p.mem)}"></div>`).join('')}</div>`
+      + `<ul>${parts.map((p,i) => `<li title="${esc(p.note)}"><span class="sw" style="--c:${col(p,i)}"></span><span class="nm" title="${esc(p.name)}">${esc(p.name)}</span><b>${fmtMB(p.mem)}</b><small>${p.n} proc${p.n===1?'':'s'}${p.agents.length ? ` · ${p.agents.length} subagent${p.agents.length===1?'':'s'}` : ''} · ${fmtCpu(p.cpu)}</small></li>`).join('')}</ul>`
+      + parts.filter(p => p.agents.length).map(p => `<p class="note">${esc(p.name.replace(/^Claude Code · /,''))} is ${agentsText(p.agents, 6)}. They run inside the session's process, so their cost is part of its ${fmtMB(p.mem)}.</p>`).join('');
+  } else { dp.hidden = true; dp.innerHTML = ''; }
   const rows = g.procs.slice().sort((a,b)=>b.mem-a.mem);
   const shown = rows.slice(0,60);
-  $('dbody').innerHTML = shown.map(p => `<tr><td class="nm">${esc(p.name)}${p.role?`<span class="pill">${p.role}</span>`:''}${p.orphan&&LEFTOVER.has(p.name.toLowerCase())?'<span class="pill or">leftover</span>':''}</td><td>${p.pid}</td><td>${fmtMB(p.own)}</td><td>${p.scanned ? fmtMB(p.sh) : '<span style="color:var(--muted)">–</span>'}</td><td>${fmtCpu(p.cpu)}</td><td>${fmtIO(p.io)}</td><td>${fmtDate(p.start)}</td><td class="nm">${p.parent?esc(p.parent):'<span style="color:var(--muted)">closed</span>'}</td></tr>`).join('')
+  $('dbody').innerHTML = shown.map(p => `<tr><td class="nm">${esc(p.name)}${p.role?`<span class="pill${p.role==='Claude Code'||p.sess!=null?' cc':''}">${esc(p.role)}</span>`:''}${p.detail && p.role !== 'Claude Code' ? `<span class="dt">${esc(p.detail)}</span>` : p.role === 'Claude Code' ? `<span class="dt">${esc(p.detail.replace(/^Claude Code · /,''))}</span>` : ''}${p.self?'<span class="pill">this monitor</span>':p.orphan&&LEFTOVER.has(p.name.toLowerCase())?'<span class="pill or">leftover</span>':''}</td><td>${p.pid}</td><td>${fmtMB(p.own)}</td><td>${p.scanned ? fmtMB(p.sh) : '<span style="color:var(--muted)">–</span>'}</td><td>${fmtCpu(p.cpu)}</td><td>${fmtIO(p.io)}</td><td>${fmtDate(p.start)}</td><td class="nm">${p.parent?esc(p.parent):'<span style="color:var(--muted)">closed</span>'}</td></tr>`).join('')
     + (rows.length > 60 ? `<tr><td class="nm" colspan="7">and ${rows.length-60} more</td></tr>` : '');
 }
 function renderList(){
@@ -399,7 +682,7 @@ const KNOWN = [
   [/^wmiprvse$/, 'Windows Management Instrumentation answering queries, often from security or monitoring tools polling the system.'],
   [/^(pwsh|powershell|cmd|conhost)$/, 'Scripts or terminals. The process list shows what started each one.']
 ];
-const explain = g => { for(const [re,txt] of KNOWN) if(re.test(g.key)) return txt; return ''; };
+const explain = g => { if(g.dev) return esc(g.dev); for(const [re,txt] of KNOWN) if(re.test(g.key)) return txt; return ''; };
 const fmtDur = s => s < 60 ? `${s} seconds` : s < 3600 ? `${Math.round(s/60)} minute${Math.round(s/60)===1?'':'s'}` : `${(s/3600).toFixed(1)} hours`;
 function diskActive(s){ const ds = s && s.disk && s.disk.disks; return ds && ds.length ? Math.max(...ds.map(d => d.active)) : null; }
 
@@ -425,6 +708,13 @@ function panelHtml(kind, title, sub, body, finds){
     + `<ul class="finds">${finds.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('')}</ul></section>`;
 }
 function busiest(g, m){ return g.procs.slice().sort((a,b)=>b[m]-a[m])[0]; }
+/* Which part of an app is busy, in a sentence */
+function busiestPart(g){
+  const parts = partsOf(g).sort((a,b) => b.cpu - a.cpu), p = parts[0];
+  if(!p || parts.length < 2 || p.cpu < .5) return '';
+  const what = p.cc ? 'it is working on a task: streaming replies, running tools and commands' + (p.agents.length ? ', and ' : '') : p.note ? p.note.charAt(0).toLowerCase() + p.note.slice(1).replace(/\.$/,'') : '';
+  return ` Most of it is <b>${esc(p.cc || !p.note ? p.name : p.name.toLowerCase())}</b> (${fmtCpu(p.cpu)})${what ? `: ${esc(what)}${p.cc ? agentsText(p.agents, 2) : ''}` : ''}.`;
+}
 function cpuPanel(){
   const s = S, byCpu = [...order].sort((a,b)=>b.cur.cpu-a.cur.cpu);
   const top = byCpu.slice(0,7).filter(g => g.cur.cpu >= .3), rest = byCpu.slice(top.length);
@@ -438,10 +728,10 @@ function cpuPanel(){
   const out = [], top3 = byCpu.slice(0,3).filter(g => g.cur.cpu >= 1);
   out.push(['info', `<b>${Math.round(s.cpu)}% of ${s.cores} cores</b> are busy.` + (top3.length ? ` The biggest users are ${top3.map(g=>`<b>${esc(label(g))}</b> (${fmtCpu(g.cur.cpu)})`).join(', ')}.` : '')]);
   for(const g of byCpu.slice(0,4)){ if(g.cur.cpu < Math.max(4, s.cpu*.08)) continue;
-    const p = busiest(g,'cpu'), why = explain(g);
+    const p = busiest(g,'cpu'), part = busiestPart(g), why = part ? '' : explain(g);
     out.push(['why', `<b>${esc(label(g))}</b> is using <b>${fmtCpu(g.cur.cpu)}</b>`
-      + (g.n > 1 && p ? ` across ${g.n} processes. The busiest is ${esc(p.name)} (PID ${p.pid}, ${fmtCpu(p.cpu)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
-      + (g.hot >= 10 ? ` It has been busy for ${fmtDur(g.hot)}.` : ' It just got busy.') + (why ? ' '+why : '')]); }
+      + (g.n > 1 && p ? ` across ${g.n} processes. The busiest is ${esc(p.name)} (PID ${p.pid}${p.role ? `, ${esc(p.role)}` : ''}${p.detail && p.role !== 'Claude Code' ? `: ${esc(p.detail)}` : ''}, ${fmtCpu(p.cpu)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
+      + part + (g.hot >= 10 ? ` It has been busy for ${fmtDur(g.hot)}.` : ' It just got busy.') + (why ? ' '+why : '')]); }
   if(other > 8) out.push(['why', `<b>${fmtCpu(other)}</b> isn't charged to any app still running. It's usually short-lived processes that start and finish between readings, such as git commands, scripts and build steps, or Windows itself.`]);
   if(intr > 8) out.push(['why', `Interrupts and driver work take <b>${fmtCpu(intr)}</b>. No app is charged for that time. Network, VPN, storage and USB drivers are the usual sources.`]);
   const mc = groups.get('memory compression');
@@ -490,6 +780,17 @@ const cv = $('lamp'), ctx = cv.getContext('2d');
 let W = 0, H = 0, dpr = 1, scaleS = 0;
 new ResizeObserver(() => { const r = cv.getBoundingClientRect(); dpr = Math.min(2, devicePixelRatio||1); W = r.width; H = r.height; cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }).observe(cv);
 const blobs = new Map(); let parts = []; const SPARK_LIFE = 1.3;
+/* Cheap stand-ins for canvas shadows, which blur every frame and were most of the window's cost:
+   a soft halo is a radial gradient, and outlined text is a dark stroke under the fill. */
+function glow(x, y, r, col, blur, alpha = .55){
+  const R = r + blur, g = ctx.createRadialGradient(x, y, r*.7, x, y, R);
+  g.addColorStop(0, rgba(col, alpha)); g.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI*2); ctx.fill();
+}
+function outlined(text, x, y){
+  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.5)';
+  ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+}
 const yAt = c => { const b = H-34, tp = 40; return b - Math.sqrt(clamp(c/25))*(b-tp); };
 const Lamp = { draw(dt){
   const bg = ctx.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#231f1d'); bg.addColorStop(1,'#3a2a20'); ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
@@ -508,7 +809,8 @@ const Lamp = { draw(dt){
     b.a = lerp(b.a, live ? 1 : 0, 1-Math.exp(-dt*3)); if(!live && b.a < .02){ blobs.delete(g.key); continue; }
     b.r = clamp(scaleS*Math.sqrt(Math.max(1,V(g,'mem'))), 10, Math.min(W,H)*.22); }
   const bs = [...blobs.values()];
-  if(dt > 0){ const d = Math.min(dt,.05);
+  // The physics steps 0.05 s at a time, so a slow frame rate (low power) still moves at real speed
+  for(let rest = dt; rest > 1e-4; rest -= .05){ const d = Math.min(rest,.05);
     for(const b of bs){ const ty = yAt(V(b.g,'cpu')); b.vy += (ty-b.y)*3.2*d; b.vy *= 1-1.6*d; b.vx += Math.sin(t*.35+b.seed)*14*d; b.vx *= 1-1.2*d; }
     for(let i=0;i<bs.length;i++) for(let j=i+1;j<bs.length;j++){ const a=bs[i], c=bs[j], dx=c.x-a.x, dy=c.y-a.y, dd=Math.hypot(dx,dy)||.01, min=a.r+c.r+6;
       if(dd < min){ const o=(min-dd)/2, nx=dx/dd, ny=dy/dd; a.x-=nx*o*.6; a.y-=ny*o*.3; c.x+=nx*o*.6; c.y+=ny*o*.3; a.vx-=nx*o*2; c.vx+=nx*o*2; } }
@@ -530,20 +832,21 @@ const Lamp = { draw(dt){
   for(const b of bs.sort((a,c)=>c.r-a.r)){ const g = b.g, col = colorOf(g), cpu = V(g,'cpu');
     ctx.globalAlpha = b.a * (hl && hl !== g.key ? .25 : 1);
     const w1 = RM ? 0 : .03+Math.min(.05,cpu/300), sp = .8+cpu*.12;
-    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 14+Math.min(26,cpu*2);
+    glow(b.x, b.y, b.r, col, 14+Math.min(26,cpu*2));
+    ctx.save();
     const gr = ctx.createRadialGradient(b.x-b.r*.3,b.y-b.r*.35,b.r*.1,b.x,b.y,b.r*1.05);
     gr.addColorStop(0,mixW(col,.55)); gr.addColorStop(.6,col); gr.addColorStop(1,mixB(col,.3,.85));
     ctx.fillStyle = gr; ctx.beginPath();
     for(let i=0;i<=28;i++){ const th=i/28*Math.PI*2, r=b.r*(1+w1*Math.sin(3*th+t*sp+b.seed)+w1*.6*Math.sin(5*th-t*sp*.7)), x=b.x+Math.cos(th)*r, y=b.y+Math.sin(th)*r; if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y); }
     ctx.closePath(); ctx.fill(); ctx.restore();
     if(g.key === selected){ ctx.strokeStyle = C.hot; ctx.lineWidth = 2; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.arc(b.x,b.y,b.r+7,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 4; ctx.textAlign = 'center'; ctx.fillStyle = C.ink;
+    ctx.save(); ctx.textAlign = 'center'; ctx.fillStyle = C.ink;
     ctx.font = `600 ${Math.round(clamp(b.r*.36,10,14))}px "DM Sans", "Segoe UI", sans-serif`;
     let nm = label(g); while(nm.length > 3 && ctx.measureText(nm).width > b.r*1.8) nm = nm.slice(0,-2);
     if(nm !== label(g)) nm += '…';
-    ctx.fillText(nm, b.x, b.y + (b.r > 30 ? -2 : 4));
-    if(b.r > 30){ ctx.font = '10.5px "JetBrains Mono", Consolas, monospace'; ctx.fillText(fmtMB(V(g,'mem')), b.x, b.y+12); }
-    if(b.r > 44){ ctx.fillStyle = C.ink2; ctx.fillText(`${fmtCpu(cpu)} · ${g.n}p`, b.x, b.y+25); }
+    outlined(nm, b.x, b.y + (b.r > 30 ? -2 : 4));
+    if(b.r > 30){ ctx.font = '10.5px "JetBrains Mono", Consolas, monospace'; outlined(fmtMB(V(g,'mem')), b.x, b.y+12); }
+    if(b.r > 44){ ctx.fillStyle = C.ink2; outlined(`${fmtCpu(cpu)} · ${g.n}p`, b.x, b.y+25); }
     ctx.restore(); }
   ctx.globalAlpha = 1;
 },
@@ -601,8 +904,9 @@ const Orbit = {
     ctx.globalCompositeOperation = 'source-over'; ctx.lineCap = 'butt';
     const used = S.total-S.avail;
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(hx,hy+hr*.95,hr*1.15,hr*.32,0,0,7); ctx.fill();
-    ctx.save(); ctx.shadowColor = rgba(C.hot,.8); ctx.shadowBlur = (10+S.cpu*.4)*g0.k;
-    const hg = ctx.createRadialGradient(hx-hr*.35,hy-hr*.4,hr*.1,hx,hy,hr); hg.addColorStop(0,'#ffffff'); hg.addColorStop(.55,'#fdf4e3'); hg.addColorStop(1,'#b89a76');
+    glow(hx, hy, hr, C.hot, (10+S.cpu*.4)*g0.k, .7);
+    ctx.save();
+    const hg =ctx.createRadialGradient(hx-hr*.35,hy-hr*.4,hr*.1,hx,hy,hr); hg.addColorStop(0,'#ffffff'); hg.addColorStop(.55,'#fdf4e3'); hg.addColorStop(1,'#b89a76');
     ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(hx,hy,hr,0,7); ctx.fill(); ctx.restore();
     ctx.fillStyle = '#1f1c1a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = `600 ${Math.round(12*g0.k)}px "JetBrains Mono", Consolas, monospace`; ctx.fillText(Math.round(used/S.total*100)+'%', hx, hy-5*g0.k);
@@ -610,8 +914,9 @@ const Orbit = {
     ctx.textBaseline = 'alphabetic';
     for(const n of [...ns].sort((a,b)=>a.y-b.y)){ const g = n.g, col = colorOf(g), cpu = V(g,'cpu'), fs = Math.max(.9,g0.k); ctx.globalAlpha = dimFor(g.key);
       ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(n.x,n.y+n.r*.95,n.r*1.1,n.r*.32,0,0,7); ctx.fill();
-      ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = Math.min(40, 6+cpu*1.5);
-      const ng = ctx.createRadialGradient(n.x-n.r*.35,n.y-n.r*.4,n.r*.1,n.x,n.y,n.r); ng.addColorStop(0,mixW(col,.6)); ng.addColorStop(.55,col); ng.addColorStop(1,mixB(col,.45));
+      glow(n.x, n.y, n.r, col, Math.min(40, 6+cpu*1.5));
+      ctx.save();
+      const ng =ctx.createRadialGradient(n.x-n.r*.35,n.y-n.r*.4,n.r*.1,n.x,n.y,n.r); ng.addColorStop(0,mixW(col,.6)); ng.addColorStop(.55,col); ng.addColorStop(1,mixB(col,.45));
       ctx.fillStyle = ng; ctx.beginPath(); ctx.arc(n.x,n.y,n.r,0,7); ctx.fill(); ctx.restore();
       const ar = n.r+4*n.sc; ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.arc(n.x,n.y,ar,0,Math.PI*2); ctx.strokeStyle = rgba(C.ink,.08); ctx.stroke();
@@ -718,19 +1023,32 @@ setView(location.hash.slice(1));
 /* ---------- loop ---------- */
 let last = performance.now();
 function frame(now){
-  const dt = Math.min(.05,(now-last)/1000); last = now; t += dt; ph = clamp((now-lastAt)/1000);
+  requestAnimationFrame(frame);
+  // At most 30 frames a second (2 in low power), however fast the screen refreshes
+  if(now - last < FRAME_MS() - 2) return;
+  const dt = Math.min(LOW ? .5 : .05,(now-last)/1000); last = now; t += dt; ph = clamp((now-lastAt)/1000);
   if(W){ ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.shadowBlur = 0; ctx.lineCap = 'butt'; ctx.textBaseline = 'alphabetic'; ctx.setLineDash([]); VIEWS[view].draw(dt); }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+let pollTimer = 0;
 async function poll(){
+  clearTimeout(pollTimer);
   try { const r = await fetch('/api/stats', {cache:'no-store'}); if(!r.ok) throw new Error(r.status); ingest(await r.json());
     $('offline').hidden = true; $('live').classList.add('on'); }
   catch(err){ $('offline').hidden = false; $('live').classList.remove('on'); $('liveText').textContent = 'Not connected'; }
-  setTimeout(poll, 1000);
+  pollTimer = setTimeout(poll, POLL_MS());
 }
 poll();
+// Shown again: fetch and draw right away instead of waiting out the slow hidden interval
+document.addEventListener('visibilitychange', () => { if(!document.hidden) poll(); });
+function renderLow(){ const b = $('lowBtn'); b.setAttribute('aria-pressed', LOW); b.textContent = LOW ? 'Low power on' : 'Low power'; }
+$('lowBtn').addEventListener('click', () => {
+  LOW = !LOW; RM = RM_SYS || LOW; localStorage.setItem('sa-low', LOW ? '1' : '0');
+  if(RM) parts.length = 0;
+  renderLow();
+});
+renderLow();
 })();
 </script>
 </body>
