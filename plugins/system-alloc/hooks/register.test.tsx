@@ -16,8 +16,12 @@ const STATS = {
     { pid: 12, ppid: 10, name: 'claude.exe', desc: 'Claude', mem: 80, ws: 90, commit: 85, shared: 5, cpu: 1, io: 0, start: 2000, role: 'gpu' },
     { pid: 13, ppid: 10, name: 'claude.exe', desc: 'Claude', mem: 20, ws: 25, commit: 22, shared: 2, cpu: 0, io: 0, start: 2000, role: 'node service' },
     { pid: 14, ppid: 13, name: 'claude.exe', desc: 'Claude Code', mem: 210, ws: 230, commit: 220, shared: 8, cpu: 2, io: 0, start: 3000, role: 'claude code',
-      cc: { from: 'app', model: 'claude-opus-5-5', session: '00000000-0000-0000-0000-000000000001', project: 'my-app', ver: '2.1.332' } },
+      cc: { from: 'app', model: 'claude-opus-5-5', session: '00000000-0000-0000-0000-000000000001', project: 'my-app', ver: '2.1.332' },
+      agents: [{ type: 'Explore', desc: 'Find the auth code', model: 'claude-haiku-5-5', bg: false, depth: 1, since: 3500 }] },
     { pid: 15, ppid: 14, name: 'node.exe', desc: 'Node.js JavaScript Runtime', mem: 90, ws: 100, commit: 95, shared: 4, cpu: 0, io: 0, start: 3100, hint: '@modelcontextprotocol/server-filesystem' },
+    { pid: 40, ppid: 4, name: 'emulator.exe', desc: null, mem: 30, ws: 35, commit: 30, shared: 1, cpu: 0, io: 0, start: 4000, hint: 'Pixel_9a' },
+    { pid: 41, ppid: 40, name: 'qemu-system-x86_64.exe', desc: null, mem: 900, ws: 950, commit: 2200, shared: 10, cpu: 4, io: 0, start: 4000, hint: 'Pixel_9a', guest: 2048 },
+    { pid: 50, ppid: 4, name: 'java.exe', desc: 'OpenJDK Platform binary', mem: 1100, ws: 1200, commit: 1300, shared: 20, cpu: 0, io: 0, start: 4500, hint: 'GradleDaemon' },
     { pid: 20, ppid: 4, name: 'Cursor.exe', desc: 'Cursor', mem: 1200, ws: 1400, commit: 1300, shared: 80, cpu: 2, io: 0.5, start: 1500 },
     { pid: 30, ppid: 4, name: 'MsMpEng.exe', desc: 'Antimalware Service Executable', mem: 300, ws: 350, commit: 320, shared: null, cpu: 25, io: 30, start: 500 },
   ],
@@ -73,6 +77,23 @@ test('Claude is broken down into its parts, with each Claude Code session and it
   expect(line).toContain('graphics')
   expect(line).toContain('my-app (Opus 5.5)')
   expect(line).toContain('with 1 tool process')
+  expect(line).toContain('running a subagent: Explore "Find the auth code" (Haiku 5.5)')
+  await ui.unmount()
+})
+
+test('developer tools are named, and "Free up memory" says what to close and how', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run(run('blob'))
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /Free up memory/ }))?.text).toBeTruthy()
+  const emu = (await ui.find({ type: 'Text', text: /Close the Android emulator \(Pixel_9a\)/ }))?.text ?? ''
+  expect(emu).toContain('adb emu kill')
+  expect(emu).toContain('up to')
+  const gradle = (await ui.find({ type: 'Text', text: /Stop the Gradle daemon/ }))?.text ?? ''
+  expect(gradle).toContain('gradlew --stop')
   await ui.unmount()
 })
 

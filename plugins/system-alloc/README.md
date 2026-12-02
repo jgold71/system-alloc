@@ -32,9 +32,23 @@ Under every view:
   start time and what started it. In the pane, hover anything for its exact numbers.
 - **Claude, part by part.** Claude's memory is split into its windows, graphics, app core and
   helpers, and **each Claude Code session** gets its own slice, named by its project and model, with
-  every shell, MCP server and dev server it started counted in. The memory "why" says what each part
+  every shell, MCP server and dev server it started counted in, and the **subagents** running
+  inside it listed by type, description and model. (Subagents have no process of their own, so
+  their cost is part of their session's.) The memory "why" says what each part
   costs, suggests archiving sessions when three or more are open, and when Claude is busy the CPU
   "why" says which part is working.
+- **Developer tools by name.** Android emulators (with the AVD and the RAM it gives the guest), the
+  Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each show as one app with
+  their helpers, and the "why" explains what each is.
+- **Free up memory.** A ranked list of what you could do and what each frees: close the emulator
+  (`adb emu kill`), stop Gradle (`.\gradlew --stop`), shut down WSL (`wsl --shutdown`), quit Docker,
+  archive idle Claude Code sessions, stop leftover shells and Node processes, restart apps that have
+  grown steadily or been open for days, quit big apps that have sat idle. Commands have a Copy
+  button in the window. Nothing is ever done for you.
+- **Leaks and alerts.** While the window or pane is open it watches each app's memory, and flags
+  one that has grown 300 MB or more, steadily, over 15 minutes or longer. The pane sends a desktop
+  notification when memory stays at 90% or more for a minute (at most every 30 minutes); in the
+  window, turn that on with **Alert me when memory stays above 90%**.
 - **Every process gets a label.** Browser and Electron apps (Chrome, Edge, Slack, Notion, Teams...)
   show which processes are windows, graphics, network or helpers, and Node, Python and Java
   processes show the package or script they run, such as an MCP server's name. Click any app in the

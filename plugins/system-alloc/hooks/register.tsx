@@ -5,7 +5,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import type { BarSeg, Frame, Layer, Prefs, Section, View } from '../types'
-import { GRAY, PALETTE, cpuSection, diskActive, diskSection, fmtIO, groupApps, inUse, label, memorySection, tipOf, totalIO } from './lib/model'
+import { GRAY, PALETTE, actions, actionsSection, cpuSection, diskActive, diskSection, fmtIO, fmtMB, groupApps, inUse, label, memorySection, newTracker, tipOf, totalIO, track } from './lib/model'
 import type { Group, Stats } from './lib/model'
 import { desk, lava, orbit } from './lib/scenes'
 import type { Item, Prev } from './lib/scenes'
@@ -45,6 +45,28 @@ let seatCount = 12
 const cpuHot = new Map<string, number>()
 const ioHot = new Map<string, number>()
 const recent = { cpu: [] as number[], disk: [] as number[], cpuOn: false, diskOn: false }
+const tracker = newTracker()
+// The high-memory alert: memory at 90% or more for a minute sends one notification, then waits until
+// memory has dropped below 85% (and at least 30 minutes have passed) before it can send another.
+const ALERT_AT = 90, ALERT_CLEAR = 85, ALERT_HOLD_MS = 60000, ALERT_GAP_MS = 30 * 60000
+const alert = { highSince: 0, armed: true, lastAt: 0 }
+
+async function maybeAlert($: Host, s: Stats, groups: Group[], now: number): Promise<void> {
+  const pct = (inUse(s) / s.total) * 100
+  if (pct < ALERT_CLEAR) { alert.highSince = 0; alert.armed = true; return }
+  if (pct < ALERT_AT) { alert.highSince = 0; return }
+  if (alert.highSince === 0) alert.highSince = now
+  if (!alert.armed || now - alert.highSince < ALERT_HOLD_MS || now - alert.lastAt < ALERT_GAP_MS) return
+  alert.armed = false
+  alert.lastAt = now
+  const top = groups.slice(0, 3).map(g => `${label(g)} ${fmtMB(g.mem)}`).join(', ')
+  const best = actions(s, groups, tracker)[0]
+  const text = `Memory has been at ${Math.round(pct)}% for a minute. Biggest: ${top}.${best !== undefined ? ` Quickest win: ${best.title.charAt(0).toLowerCase()}${best.title.slice(1)} (frees ${best.upTo ? 'up to' : 'about'} ${fmtMB(best.mb)}).` : ''}`
+  try {
+    const sent = await $.ui.notify(text, { title: 'Memory is running out' })
+    if (!sent.isSent) $.ui.toast(text, { timeoutMs: 10000 })
+  } catch { $.ui.toast(text, { timeoutMs: 10000 }) }
+}
 
 const parseView = (a: string): View | null =>
   /^(blob|bl|lava|lamp|lava ?lamp)$/.test(a) ? 'blob' : /^(orb|orbit)$/.test(a) ? 'orb' : /^(blox|tet|desk|mix|mixing|mixing ?desk)$/.test(a) ? 'blox' : null
@@ -99,6 +121,9 @@ async function build($: Host, s: Stats): Promise<void> {
   assignSlots(groups)
   streaks(groups)
   hysteresis(s)
+  const now = Date.now()
+  track(tracker, groups, now)
+  await maybeAlert($, s, groups, now)
   const W = Math.max(320, Math.round(paneColumns * PX_PER_COLUMN))
   const n = W < 700 ? 8 : 12
   const top = groups.slice(0, n)
@@ -122,6 +147,8 @@ async function build($: Host, s: Stats): Promise<void> {
   sceneView = prefs.view
   const da = diskActive(s)
   const sections: Section[] = [memorySection(s, groups, colorOf)]
+  const free = actionsSection(s, groups, tracker)
+  if (free !== null) sections.push(free)
   if (recent.cpuOn || prefs.pinCpu) sections.push(cpuSection(s, groups, colorOf, cpuHot, recent.cpuOn ? 'OVER 50%' : 'PINNED'))
   if ((recent.diskOn || prefs.pinDisk) && da !== null) sections.push(diskSection(s, groups, colorOf, ioHot, recent.diskOn ? 'OVER 50%' : 'PINNED'))
   const memPct = Math.round(totals.memPct)

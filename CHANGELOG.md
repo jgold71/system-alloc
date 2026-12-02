@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Developer tools by name.** Android emulators (with the AVD and its guest RAM, read from the
+  AVD's config), the Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each
+  show as one app with their helpers. Emulator guest RAM is counted among the likely holders of
+  memory that sits in no process. Node and Java apps split by package or main class.
+- **Free up memory.** A ranked list of actions with what each frees and a command to copy where
+  there is one: the emulator, Gradle, Kotlin, WSL, Docker, idle Claude Code sessions, leftover shells
+  and Node processes, steadily growing apps, apps open for days, and big idle apps. Read-only:
+  nothing is run for you.
+- **Leak detection and a memory alert.** Apps that grow steadily (300 MB+, 15+ minutes) are
+  flagged. The pane notifies when memory stays at 90%+ for a minute; the window can too, once you
+  turn it on.
+- The collector no longer calls itself a leftover process; it shows as "this monitor".
+
+- **Running subagents.** Each Claude Code session lists the subagents running inside it, with their
+  type, description and model, in the window, the pane and the "why" sections. They're read from
+  the small record Claude Code keeps next to each transcript; subagents share their session's
+  process, so their cost is shown as part of the session's.
+
 - **Claude, part by part.** Claude's memory and CPU are broken down into its windows, graphics, app
   core, helpers, MCP servers, and each Claude Code session with the tools it started, named by
   project and model. In the window, click Claude (or any app) for a "what it's made of" bar; the

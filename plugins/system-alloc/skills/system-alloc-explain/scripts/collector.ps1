@@ -258,6 +258,7 @@ public static class LavaProbe
                 {
                     string f = Path.Combine(d, session + ".jsonl");
                     if (!File.Exists(f)) continue;
+                    sessDir[session] = Path.Combine(d, session);
                     string text;
                     using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
@@ -277,6 +278,60 @@ public static class LavaProbe
         catch { }
         projMiss[session] = DateTime.UtcNow;
         return null;
+    }
+
+    /* A session's running subagents. They run inside the session's own process, so there's no
+       process to see: Claude Code keeps a small record for each one next to the transcript
+       (<session>/subagents/agent-*.meta.json), with its type, description, model and whether it
+       has finished. That format is Claude Code's own and may change; if it does, this finds nothing. */
+    private static readonly Dictionary<string, string> sessDir = new Dictionary<string, string>();
+    private static readonly HashSet<string> doneAgents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex FinishedRx = new Regex("\"finished\"\\s*:\\s*true");
+    private static string JStr(string json, string field)
+    {
+        var m = Regex.Match(json, "\"" + field + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        return m.Success ? Regex.Unescape(m.Groups[1].Value) : null;
+    }
+    private static readonly Regex SessionRx = new Regex("\"session\":\"([0-9a-fA-F-]{36})\"");
+    private static string Agents(string info)
+    {
+        var sm = SessionRx.Match(info);
+        string dir;
+        if (!sm.Success || !sessDir.TryGetValue(sm.Groups[1].Value, out dir)) return "";
+        string sub = Path.Combine(dir, "subagents");
+        var sb = new StringBuilder();
+        int n = 0;
+        try
+        {
+            if (!Directory.Exists(sub)) return "";
+            foreach (string f in Directory.GetFiles(sub, "agent-*.meta.json"))
+            {
+                if (doneAgents.Contains(f)) continue;
+                string text;
+                using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var rd = new StreamReader(fs, Encoding.UTF8)) text = rd.ReadToEnd();
+                if (FinishedRx.IsMatch(text)) { doneAgents.Add(f); continue; }
+                // A record that's still "running" but whose transcript hasn't moved in 30 minutes is left
+                // over from a session that was stopped, not a live subagent.
+                string log = f.Substring(0, f.Length - ".meta.json".Length) + ".jsonl";
+                DateTime last = File.Exists(log) ? File.GetLastWriteTimeUtc(log) : File.GetLastWriteTimeUtc(f);
+                if ((DateTime.UtcNow - last).TotalMinutes > 30) continue;
+                string desc = JStr(text, "description");
+                if (desc != null && desc.Length > 80) desc = desc.Substring(0, 77) + "...";
+                var dm = Regex.Match(text, "\"spawnDepth\"\\s*:\\s*(\\d+)");
+                if (n > 0) sb.Append(',');
+                sb.Append("{\"type\":").Append(Esc(JStr(text, "agentType")))
+                  .Append(",\"desc\":").Append(Esc(desc))
+                  .Append(",\"model\":").Append(Esc(JStr(text, "model")))
+                  .Append(",\"bg\":").Append(JStr(text, "requestShape") == "background" ? "true" : "false")
+                  .Append(",\"depth\":").Append(dm.Success ? dm.Groups[1].Value : "1")
+                  .Append(",\"since\":").Append(UnixMs(File.GetCreationTimeUtc(f)))
+                  .Append('}');
+                if (++n >= 20) break;
+            }
+        }
+        catch { }
+        return n == 0 ? "" : ",\"agents\":[" + sb.ToString() + "]";
     }
 
     private static bool IsClaudeCode(string name, string path, string desc, string cmd)
@@ -323,12 +378,63 @@ public static class LavaProbe
               .Append(",\"project\":").Append(Esc(project))
               .Append(",\"ver\":").Append(Esc(ver)).Append('}');
         }
+        else if (IsEmulator(name))
+        {
+            string avd = Arg(cmd, "-avd");
+            if (avd == null) { var m = Regex.Match(cmd, "(?:^|\\s)@([^\\s\"]+)"); if (m.Success) avd = m.Groups[1].Value; }
+            if (avd != null)
+            {
+                sb.Append(",\"hint\":").Append(Esc(avd));
+                int ram = AvdRamMb(avd);
+                if (ram > 0) sb.Append(",\"guest\":").Append(ram);
+            }
+        }
         else
         {
             string hint = Hint(name, cmd);
             if (hint != null) sb.Append(",\"hint\":").Append(Esc(hint));
         }
+        if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) sb.Append(",\"self\":true");
         return sb.ToString();
+    }
+
+    /* Android emulators: the AVD a qemu/emulator process runs, and the RAM its config gives the guest.
+       That memory is held through the hypervisor, so much of it may not show in the process itself. */
+    private static bool IsEmulator(string name)
+    {
+        return name.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase) || name.Equals("emulator.exe", StringComparison.OrdinalIgnoreCase);
+    }
+    private static readonly Dictionary<string, int> avdRam = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex RamRx = new Regex("^\\s*hw\\.ramSize\\s*=\\s*(\\d+)\\s*([MmGg]?)", RegexOptions.Multiline);
+    private static int AvdRamMb(string avd)
+    {
+        int mb;
+        if (avdRam.TryGetValue(avd, out mb)) return mb;
+        mb = 0;
+        try
+        {
+            var homes = new List<string>();
+            string h = Environment.GetEnvironmentVariable("ANDROID_AVD_HOME");
+            if (!string.IsNullOrEmpty(h)) homes.Add(h);
+            h = Environment.GetEnvironmentVariable("ANDROID_USER_HOME");
+            if (!string.IsNullOrEmpty(h)) homes.Add(Path.Combine(h, "avd"));
+            homes.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android", "avd"));
+            foreach (string home in homes)
+            {
+                string cfg = Path.Combine(home, avd + ".avd", "config.ini");
+                if (!File.Exists(cfg)) continue;
+                var m = RamRx.Match(File.ReadAllText(cfg));
+                if (m.Success)
+                {
+                    mb = int.Parse(m.Groups[1].Value, IC);
+                    if (m.Groups[2].Value.Equals("G", StringComparison.OrdinalIgnoreCase)) mb *= 1024;
+                }
+                break;
+            }
+        }
+        catch { }
+        avdRam[avd] = mb;
+        return mb;
     }
 
     /* ---------- Windows memory counters (PDH) ---------- */
@@ -634,6 +740,7 @@ public static class LavaProbe
                       .Append(",\"io\":").Append(N(pio))
                       .Append(",\"start\":").Append(startMs)
                       .Append(info)
+                      .Append(info.IndexOf("\"role\":\"claude code\"", StringComparison.Ordinal) >= 0 ? Agents(info) : "")
                       .Append('}');
                 }
                 if (nextOff == 0) break;
