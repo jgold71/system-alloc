@@ -1,0 +1,20 @@
+{
+  "name": "system-alloc",
+  "description": "System Allocation, a live system monitor for Claude Code",
+  "owner": {
+    "name": "system-alloc maintainers",
+    "url": "https://github.com/jgold71/system-alloc"
+  },
+  "plugins": [
+    {
+      "name": "system-alloc",
+      "displayName": "System Allocation",
+      "source": "./plugins/system-alloc",
+      "description": "A live view of this Windows PC's memory, CPU and disk by app, as a Blob, Orbit or Blox, with plain-English answers to why each one is high",
+      "version": "0.4.0",
+      "category": "monitoring",
+      "license": "MIT",
+      "tags": ["memory", "cpu", "disk", "performance", "windows", "system-monitor", "task-manager"]
+    }
+  ]
+}

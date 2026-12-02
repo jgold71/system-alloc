@@ -1,0 +1,176 @@
+# system-alloc
+
+**System Allocation**: a live view of your Windows PC's memory, CPU and disk, app by app, with
+plain-English answers to "why is it so high?"
+
+It shows in a **pane beside the chat** in Claude Code, like session-viz, or in **its own window**.
+It's read-only. It never stops or changes anything, and it only answers requests from your own PC.
+Windows 10 or 11, with PowerShell 7 (`pwsh`) or Windows PowerShell 5.1.
+
+## Three views
+
+You can switch between them at any time with the buttons at the top of the pane or window.
+
+| View | Parameter | What you see |
+|---|---|---|
+| **Blob** (default) | `blob` | Apps as blobs: size is memory, height is CPU, sparks are I/O |
+| **Orbit** | `orb` | The session-viz floor: your PC is the hub, apps sit on the ring, pulses show CPU and I/O |
+| **Blox** | `blox` | A column of LED blocks per app for CPU, memory and disk, with peak hold |
+
+Under every view:
+
+- **Why is memory at N%?** Always shown. A bar shows where every GB of in-use memory goes: each big
+  app, Windows' own memory, virtual machines, and what's available. Findings name the causes, such
+  as long uptime, apps open for days, memory compression, heavy drivers or VMs, and what each would
+  free.
+- **Why is CPU / the disk at N%?** These appear by themselves when either stays above 50%, and go
+  away below 40%. They name the busiest apps and processes, what started them, how long they've been
+  busy, and what they're likely doing: a security scan, indexing, an update, a build, a VM, or paging
+  because RAM is short. In the pane, the **Why CPU?** and **Why disk?** buttons open either one any
+  time; in the window, click the CPU or Disk total.
+- In the window, click any app to see every process inside it, with its PID, memory, CPU, I/O,
+  start time and what started it. In the pane, hover anything for its exact numbers.
+
+## In Claude Code: the pane
+
+Open System Allocation beside the chat:
+
+```text
+/system-alloc blob
+/system-alloc orb
+/system-alloc blox
+```
+
+| Command | What it does |
+|---|---|
+| `/system-alloc` or `/system-alloc blob` | Opens the pane on Blob |
+| `/system-alloc orb` / `blox` | Opens it on Orbit or Blox |
+| `/system-alloc window` | Opens the current view in its own window instead |
+| `/system-alloc close` | Closes the pane. The collector keeps running |
+
+In the pane, the buttons **Blob**, **Orbit** and **Blox** (keys 1, 2, 3) switch views, **Why CPU?**
+(c) and **Why disk?** (d) pin those sections open, and **Open window** (w) opens the window. The
+header shows memory, CPU and disk, each amber when it's high. The drawing redraws every 2 seconds and
+glides from one drawing to the next. Minimized, the pane shows one line of totals. In a terminal
+session it shows the text breakdown with colored bars.
+
+The pane starts the collector itself if it isn't running, and only polls while it's open. The old
+codes `bl` and `tet` still work. If another plugin also has a `system-alloc` command, use the full
+name, `/system-alloc:system-alloc`.
+
+## In Claude Code: just ask
+
+Ask in plain words, such as "why is my memory so high?", "what's using my RAM?" or "why is my CPU
+pegged?". Claude reads the live numbers and answers, with no command needed. If it ever answers
+without real numbers, say "use system-alloc".
+
+## Install
+
+- **From your organization's plugin library**, once it's published there: enable `system-alloc`
+  from the plugin library on claude.ai.
+- **From GitHub**: type this into Claude Code's message box, then pick where to install it and
+  confirm. It works in the desktop app and the terminal, with nothing else to install.
+
+  ```text
+  /plugin install system-alloc --marketplace jgold71/system-alloc
+  ```
+
+  That needs Claude Code 2.1.275 or later. On an older version, or from a clone or a shared folder,
+  add the marketplace first (`/plugin marketplace add jgold71/system-alloc`, or its folder path),
+  then `/plugin install system-alloc@system-alloc`. With the `claude` command-line tool, the
+  same steps also work in PowerShell as `claude plugin marketplace add ...` and
+  `claude plugin install ...`.
+
+If `/system-alloc` isn't recognized right after installing, type `/reload-plugins`. To get new
+versions automatically, type `/plugin`, open **Marketplaces**, pick **system-alloc** and turn on
+auto-update. Claude Code leaves it off for marketplaces outside its official ones.
+
+## On its own, without Claude
+
+Run the launcher from the plugin's `skills/system-alloc-explain/scripts` folder:
+
+```powershell
+.\start.ps1
+```
+
+It starts the collector in the background and opens System Allocation on the Blob view in its own
+app window: its own taskbar icon, no address bar or tabs. It uses Edge, which comes with Windows (or
+Chrome if Edge isn't there). Closing the window leaves the collector running, so reopening is instant.
+
+To launch it like any other app, add a **System Allocation** shortcut to your desktop and Start menu:
+
+```powershell
+.\start.ps1 -InstallShortcut
+```
+
+| Command | What it does |
+|---|---|
+| `.\start.ps1 -View orb` | Opens on another view: `blob` (the default), `orb` or `blox`. |
+| `.\start.ps1 -Admin` | Starts in admin mode (Windows asks you to approve). Measures shared memory for services too. |
+| `.\start.ps1 -Browser` | Opens it as a tab in your default browser instead of its own window. |
+| `.\start.ps1 -NoOpen` | Starts the collector without opening anything. |
+| `.\start.ps1 -Status` | Says whether it's running, and whether it's in admin mode. |
+| `.\start.ps1 -Stop` | Stops the collector. |
+| `.\start.ps1 -Port 8766` | Runs another copy on another port. |
+| `.\start.ps1 -RemoveShortcut` | Removes the desktop and Start menu shortcuts. |
+
+The shortcut points at this copy of the plugin. If the plugin moves or updates to a new version, run
+`-InstallShortcut` again. Links to a view work too: `http://localhost:8765/#orb` or `#blox`.
+
+## Admin mode
+
+Without admin rights, shared memory is measured for your own apps only. With `-Admin` it covers
+services as well, so less memory shows as "not yet explained". Windows asks you to approve it. If
+the collector is already running without admin, run `-Stop` first.
+
+## How it's measured
+
+- **Own memory** is the same figure as Task Manager's Memory column (private working set).
+- **"With shared"** (the default) adds each app's fair share of pages it shares with other
+  processes, such as DLLs. A page shared by four processes counts a quarter to each. "Own only"
+  switches back to the Task Manager figure.
+- **Windows' own memory** comes from the resident memory counters: kernel pools, drivers, system
+  code and the file cache.
+- **Held outside any process** is what's left. It's usually memory a driver or a virtual machine
+  holds directly. The page lists your VMs and their sizes next to it.
+- **CPU** is the share of all cores. Interrupt and driver time is shown separately, because no app
+  is charged for it.
+- **Disk** is how much of the time each physical disk is busy, the same measure as Task Manager's
+  Disk %. Per-app reads and writes count network traffic too, so they're a lead rather than an exact
+  disk figure.
+- Web views and console windows count toward the app that opened them.
+
+## What it costs
+
+Measured on a 16-core, 32 GB laptop:
+
+| Piece | Memory | CPU |
+|---|---|---|
+| Collector (always running once started) | about 50 MB | about 0.1%, peaking near 0.4% during its 15-second shared-memory scan |
+| App window (only while open) | about 220 MB | under 0.1% |
+
+Close the app window when you don't need it. `.\start.ps1 -Stop` stops everything.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| "Waiting for the collector" | Run `.\start.ps1 -NoOpen`, or ask Claude to start it. Check with `-Status`. |
+| A script-policy error when starting | Your PowerShell execution policy blocks the script. Ask IT, or run `Unblock-File` on the scripts if they were downloaded. |
+| Port 8765 is taken | Use `-Port 8766` on every command, and open `http://localhost:8766`. |
+| A large "not yet explained" slice | Run in admin mode. What remains is usually a VM or a driver: try `wsl --shutdown` and watch it. |
+| An app window still shows old names after an update | Reload it with F5. |
+
+## Files
+
+| File | What it is |
+|---|---|
+| `hooks/register.tsx` | The pane and the `/system-alloc` command: polling, drawing, buttons |
+| `hooks/lib/model.ts` | Groups processes into apps and writes the "why" sections for the pane |
+| `hooks/lib/scenes.ts` | The three views as animated SVG for the pane |
+| `hooks/register.test.tsx` | The pane's tests (`claude plugin test`) |
+| `types/index.d.ts` | The pane's saved state |
+| `skills/system-alloc-explain/SKILL.md` | Tells Claude how to answer "why is it high?" from the data and open views |
+| `skills/system-alloc-explain/scripts/start.ps1` | Launcher |
+| `skills/system-alloc-explain/scripts/collector.ps1` | Reads the counters and serves the window page and `api/stats` |
+| `skills/system-alloc-explain/scripts/system-alloc.html` | The window page, with all three views |

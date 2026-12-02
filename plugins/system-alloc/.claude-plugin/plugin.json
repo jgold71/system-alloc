@@ -1,0 +1,13 @@
+{
+  "name": "system-alloc",
+  "displayName": "System Allocation",
+  "version": "0.4.0",
+  "description": "System Allocation: a live view of this Windows PC's memory, CPU and disk by app, in a pane beside the chat or its own window, as a Blob, Orbit or Blox, with plain-English answers to why each one is high.",
+  "author": { "name": "system-alloc maintainers", "url": "https://github.com/jgold71/system-alloc" },
+  "homepage": "https://github.com/jgold71/system-alloc",
+  "repository": "https://github.com/jgold71/system-alloc",
+  "license": "MIT",
+  "keywords": ["memory", "cpu", "disk", "performance", "windows", "monitor", "task-manager", "ram", "blob", "blox"],
+  "types": "./types/index.d.ts",
+  "network": { "hosts": ["localhost:8765"] }
+}

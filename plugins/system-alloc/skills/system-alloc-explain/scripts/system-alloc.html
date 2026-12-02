@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System Allocation</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: live header with the three totals; lamp beside the "Why is memory at N%?" explainer; selected-app detail beside the full app list.
+   Single dark look, inherited from session-viz. Seven validated hues are handed to the seven biggest memory users and stay with them. */
+:root{
+  color-scheme:dark;
+  --bg:#1f1c1a; --panel:#2b2927; --panel-2:#363230; --stage:#242120; --ink:#f3e8da; --ink-2:#cdbba6; --muted:#9d8d7b;
+  --line:rgba(243,232,218,.11); --hot:#fcd34d; --warn:#e8a33d; --gray:#8a8178;
+  --f-display:'Unbounded','Segoe UI',system-ui,sans-serif; --f-body:'DM Sans','Segoe UI',system-ui,sans-serif; --f-mono:'JetBrains Mono',Consolas,ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--f-body)}
+.wrap{max-width:1440px;margin:0 auto;padding:24px max(16px,env(safe-area-inset-left,0px)) 48px max(16px,env(safe-area-inset-right,0px))}
+header{display:flex;flex-wrap:wrap;gap:16px 28px;align-items:flex-end;justify-content:space-between}
+.eyebrow{font:600 11px var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 6px;display:flex;gap:8px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.dot.on{background:#3fbf6a;box-shadow:0 0 0 4px rgba(63,191,106,.18)}
+h1{font:700 clamp(30px,4.6vw,54px)/1 var(--f-display);letter-spacing:-.03em;margin:0}
+.totals{display:flex;flex-wrap:wrap;gap:10px}
+.tot{background:var(--panel);border-radius:14px;padding:10px 14px;min-width:150px}
+.tot .lab{font:600 10.5px var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.tot .val{font:600 24px/1.2 var(--f-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tot .val small{font-size:12px;font-weight:400;color:var(--ink-2)}
+.tot .lab,.tot .val{display:block}
+.tbtn{appearance:none;border:1px solid transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.tbtn:hover{border-color:var(--line)}
+.tbtn[aria-pressed="true"]{border-color:var(--ink-2)}
+.tot.hot .val{color:var(--warn)}
+.alerts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px;margin-top:20px}
+.alerts:empty{display:none}
+.mode.warn{background:var(--warn);color:#1f1c1a}
+.tot.mem .val{color:var(--hot)}
+.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;margin-top:20px}
+@media (max-width:1050px){.grid{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border-radius:18px;padding:16px;min-width:0;display:flex;flex-direction:column;gap:12px}
+.panel h2{font:500 18px var(--f-display);margin:0;letter-spacing:-.01em}
+.sub{margin:0;color:var(--ink-2);font-size:13.5px}
+.stage{position:relative;height:600px;border-radius:12px;overflow:hidden;background:var(--stage)}
+@media (max-width:700px){.stage{height:440px}}
+canvas{width:100%;height:100%;display:block;touch-action:pan-y;cursor:pointer}
+.offline{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--ink-2);background:rgba(36,33,32,.92)}
+.offline code{font-family:var(--f-mono);color:var(--ink);background:var(--panel-2);padding:2px 6px;border-radius:6px}
+.key{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 16px;margin:0;font-size:13px}
+@media (max-width:620px){.key{grid-template-columns:minmax(0,1fr)}}
+.key dt{font:600 10.5px var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.key dd{margin:2px 0 0;color:var(--ink-2)}
+.bar{display:flex;height:34px;border-radius:9px;overflow:hidden;background:var(--panel-2)}
+.seg{height:100%;min-width:0;border-right:2px solid var(--panel);cursor:pointer;transition:flex-basis .6s}
+.seg:last-child{border-right:0}
+.seg.kernel{background:repeating-linear-gradient(135deg,#6b5a4a 0 5px,#55473b 5px 10px)}
+.seg.shared{background:#4a4038}
+.seg.avail{background:repeating-linear-gradient(135deg,rgba(243,232,218,.10) 0 4px,rgba(243,232,218,.04) 4px 8px)}
+.seg.hw{background:#141110}
+.legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 14px;font-size:12.5px}
+.li{display:flex;gap:8px;align-items:center;min-width:0;cursor:pointer;border-radius:6px;padding:1px 4px}
+.li:hover{background:var(--panel-2)}
+.li .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.li b{font:600 12px var(--f-mono);font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px;flex:none;background:var(--c)}
+.sw.kernel{background:repeating-linear-gradient(135deg,#6b5a4a 0 3px,#55473b 3px 6px)}
+.seg.sys{background:#7a6655}
+.seg.hv{background:#5f5070}
+.seg.sharedm{background:repeating-linear-gradient(90deg,#7a6a5a 0 3px,#5e5246 3px 6px)}
+.seg.locked{background:repeating-linear-gradient(45deg,rgba(232,163,61,.6) 0 5px,rgba(232,163,61,.25) 5px 10px)}
+.sw.sys{background:#7a6655}.sw.hv{background:#5f5070}
+.sw.sharedm{background:repeating-linear-gradient(90deg,#7a6a5a 0 2px,#5e5246 2px 4px)}
+.sw.locked{background:repeating-linear-gradient(45deg,rgba(232,163,61,.8) 0 3px,rgba(232,163,61,.3) 3px 6px)}
+.ctrls{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.phead{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;align-items:flex-start}
+.toggle{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;gap:2px;flex:none}
+.toggle button{appearance:none;border:0;background:transparent;color:var(--ink-2);font:500 12px var(--f-body);padding:4px 11px;border-radius:999px;cursor:pointer}
+.toggle button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.mode{font:600 9.5px var(--f-mono);letter-spacing:.1em;padding:2px 6px;border-radius:4px;background:var(--panel-2);color:var(--ink-2)}
+.mode.on{background:#3fbf6a;color:#10210f}
+.finds code{font-family:var(--f-mono);font-size:12px;color:var(--ink);background:var(--panel-2);padding:1px 5px;border-radius:4px}
+.sw.shared{background:#4a4038}.sw.avail{background:rgba(243,232,218,.12);outline:1px solid var(--line)}.sw.hw{background:#141110;outline:1px solid var(--line)}
+.finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.finds li{display:flex;gap:10px;align-items:flex-start;background:var(--stage);border-radius:10px;padding:9px 11px;font-size:13.5px;color:var(--ink-2)}
+.finds li b{color:var(--ink);font-weight:600}
+.tag{flex:none;font:600 9.5px var(--f-mono);letter-spacing:.1em;padding:3px 6px;border-radius:4px;margin-top:2px}
+.tag.why{background:var(--warn);color:#1f1c1a}.tag.info{background:var(--panel-2);color:var(--ink-2)}.tag.fix{background:#3fbf6a;color:#10210f}
+.tablewrap{overflow:auto;max-height:440px;border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:6px 9px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
+th{position:sticky;top:0;background:var(--panel);font:600 10.5px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);z-index:1}
+th:first-child,td:first-child{text-align:left}
+td{font-family:var(--f-mono);font-size:12px}
+td.nm{font-family:var(--f-body);font-size:13px;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--panel-2)}
+tr.sel{background:rgba(252,211,77,.08)}
+.pill{display:inline-block;font:600 9.5px var(--f-mono);letter-spacing:.06em;padding:1px 5px;border-radius:4px;background:var(--panel-2);color:var(--ink-2);margin-left:6px}
+.pill.or{background:rgba(232,163,61,.2);color:var(--warn)}
+.dhead{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}
+.dhead .big{font:600 20px var(--f-display)}
+.dhead span{font:12.5px var(--f-mono);color:var(--ink-2)}
+.note{color:var(--muted);font-size:12.5px;margin:0}
+#tip{position:fixed;pointer-events:none;z-index:30;background:rgba(22,19,17,.97);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;min-width:200px;max-width:300px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.tt-h{display:flex;gap:7px;align-items:center;font-weight:600;font-size:13.5px}
+.tt-d{color:var(--muted);font-size:12px;margin-bottom:4px}
+.tt-r{display:flex;justify-content:space-between;gap:10px}
+.tt-r b{font:600 12px var(--f-mono)}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <p class="eyebrow"><span class="dot" id="live"></span><span id="liveText">Connecting to this laptop…</span><span class="mode" id="mode" hidden>ADMIN OFF</span></p>
+      <h1>System Allocation</h1>
+    </div>
+    <div class="totals">
+      <div class="tot mem"><div class="lab">Memory in use</div><div class="val" id="tMem">–</div></div>
+      <button class="tot tbtn" id="tCpuBtn" type="button" aria-pressed="false" title="Show why CPU is at this level"><span class="lab">CPU</span><span class="val" id="tCpu">–</span></button>
+      <button class="tot tbtn" id="tDiskBtn" type="button" aria-pressed="false" title="Show why the disk is at this level"><span class="lab">Disk</span><span class="val" id="tIo">–</span></button>
+      <div class="tot"><div class="lab">Up for</div><div class="val" id="tUp">–</div></div>
+    </div>
+  </header>
+
+  <div class="alerts" id="alerts" aria-live="polite"></div>
+  <div class="grid">
+    <section class="panel">
+      <div class="phead"><div><h2>Your apps, live</h2><p class="sub" id="viewSub">Each blob is an app with all of its processes added together. Click one to see what's inside it.</p></div>
+        <div class="ctrls">
+          <div class="toggle" role="tablist" aria-label="View"><button type="button" role="tab" data-view="blob" aria-pressed="true" aria-selected="true">Blob</button><button type="button" role="tab" data-view="orb" aria-pressed="false" aria-selected="false">Orbit</button><button type="button" role="tab" data-view="blox" aria-pressed="false" aria-selected="false">Blox</button></div>
+          <div class="toggle" role="group" aria-label="How app memory is counted"><button type="button" data-fair="1" aria-pressed="true">With shared</button><button type="button" data-fair="0" aria-pressed="false">Own only</button></div>
+        </div></div>
+      <div class="stage">
+        <canvas id="lamp" role="img" aria-label="Blob view of apps: size is memory, height is CPU, sparks are I/O"></canvas>
+        <div class="offline" id="offline"><div>Waiting for the collector.<br><br>Start it with <code>start.ps1</code> from the system-alloc plugin<br>or ask Claude to <code>/system-alloc</code>.</div></div>
+      </div>
+      <dl class="key" id="key"></dl>
+    </section>
+
+    <section class="panel">
+      <div><h2 id="whyTitle">Why is memory this high?</h2><p class="sub" id="whySub">Where every gigabyte is going right now.</p></div>
+      <div class="bar" id="bar" aria-label="Memory breakdown"></div>
+      <div class="legend" id="legend"></div>
+      <ul class="finds" id="finds"></ul>
+    </section>
+
+    <section class="panel">
+      <div class="dhead" id="dhead"><span class="big">Pick an app</span></div>
+      <p class="note" id="dnote">Click a blob, a bar segment or a row in the list.</p>
+      <div class="tablewrap"><table><thead><tr><th>Process</th><th>PID</th><th>Own</th><th>Shared</th><th>CPU</th><th>I/O</th><th>Started</th><th>Started by</th></tr></thead><tbody id="dbody"></tbody></table></div>
+    </section>
+
+    <section class="panel">
+      <div><h2>Every app</h2><p class="sub" id="allSub">Sorted by memory.</p></div>
+      <div class="tablewrap"><table><thead><tr><th>App</th><th>Procs</th><th>Memory</th><th>Shared</th><th>CPU</th><th>I/O</th><th>Open since</th></tr></thead><tbody id="abody"></tbody></table></div>
+    </section>
+  </div>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+(() => {
+'use strict';
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const PAL = ['#3987e5','#d95926','#199e70','#c98500','#d55181','#0ca30c','#9085e9'];
+const GRAY = '#8a8178';
+const C = {stage:'#242120', ink:'#f3e8da', ink2:'#cdbba6', muted:'#9d8d7b', hot:'#fcd34d'};
+const HOSTS = new Set(['msedgewebview2.exe','conhost.exe']);
+const LEFTOVER = new Set(['node.exe','pwsh.exe','powershell.exe','cmd.exe','conhost.exe','python.exe','bash.exe','uv.exe','npx.exe']);
+const $ = id => document.getElementById(id);
+const clamp = (v,a=0,b=1) => Math.max(a,Math.min(b,v));
+const lerp = (a,b,k) => a+(b-a)*k;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtMB = mb => mb >= 1024 ? (mb/1024).toFixed(mb >= 10240 ? 0 : 1) + ' GB' : Math.round(mb) + ' MB';
+const fmtCpu = v => v < 0.05 ? '0%' : v < 10 ? v.toFixed(1) + '%' : Math.round(v) + '%';
+const fmtIO = v => v < 0.05 ? '0 MB/s' : v < 10 ? v.toFixed(1) + ' MB/s' : Math.round(v) + ' MB/s';
+const fmtDate = ms => ms ? new Date(ms).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '–';
+const ago = ms => { if(!ms) return ''; const d=(Date.now()-ms)/86400000; return d>=1 ? Math.floor(d)+' d' : Math.max(1,Math.round(d*24))+' h'; };
+const rgbC = {};
+const rgb = h => rgbC[h] || (rgbC[h] = [1,3,5].map(i => parseInt(h.slice(i,i+2),16)));
+const rgba = (h,a) => { const [r,g,b]=rgb(h); return `rgba(${r},${g},${b},${a})`; };
+const mixW = (h,k,a=1) => { const [r,g,b]=rgb(h); return `rgba(${Math.round(r+(255-r)*k)},${Math.round(g+(255-g)*k)},${Math.round(b+(255-b)*k)},${a})`; };
+const mixB = (h,k,a=1) => { const [r,g,b]=rgb(h); return `rgba(${Math.round(r*(1-k))},${Math.round(g*(1-k))},${Math.round(b*(1-k))},${a})`; };
+
+/* ---------- state ---------- */
+let S = null, groups = new Map(), order = [], slots = new Map();
+let lastAt = 0, ph = 1, t = 0, lastSlots = 0, lastFinds = 0, lastList = 0;
+let selected = null, hoverKey = null, FAIR = true;
+const V = (g,m) => g.prev[m] + (g.cur[m]-g.prev[m])*ph;
+const colorOf = g => slots.has(g.key) ? PAL[slots.get(g.key)] : GRAY;
+const label = g => g.key === 'memory compression' ? 'Compressed memory'
+  : (g.desc && g.desc.length <= 30 ? g.desc : g.exe.replace(/\.exe$/i,''));
+
+function ingest(s){
+  ph = clamp((performance.now()-lastAt)/1000);
+  const byPid = new Map(); for(const p of s.procs) byPid.set(p.pid,p);
+  const fresh = new Map();
+  for(const p of s.procs){
+    const ln = p.name.toLowerCase();
+    const par = byPid.get(p.ppid);
+    const orphan = !par || (par.start && p.start && par.start > p.start + 1000);
+    let o = p, role = '';
+    if(HOSTS.has(ln)){
+      let q = orphan ? null : par, guard = 0;
+      while(q && HOSTS.has(q.name.toLowerCase()) && guard++ < 25){ const qp = byPid.get(q.ppid); q = qp && !(qp.start > q.start + 1000) ? qp : null; }
+      if(q){ o = q; role = ln === 'msedgewebview2.exe' ? 'web view' : 'console'; }
+    }
+    const key = o.name.toLowerCase().replace(/\.exe$/,'');
+    let g = fresh.get(key);
+    if(!g){ g = {key, exe:o.name, desc:null, best:-1, mem:0, own:0, sh:0, cpu:0, io:0, n:0, procs:[], oldest:0}; fresh.set(key,g); }
+    const own = p.name === 'Memory Compression' ? p.ws : p.mem;
+    const scanned = p.shared != null, sh = scanned ? p.shared : 0;
+    const mem = own + (FAIR ? sh : 0);
+    g.mem += mem; g.own += own; g.sh += sh; g.cpu += p.cpu; g.io += p.io; g.n++;
+    if(p.start && (!g.oldest || p.start < g.oldest)) g.oldest = p.start;
+    if(o === p && p.desc && own > g.best){ g.desc = p.desc; g.best = own; }
+    g.procs.push({pid:p.pid, name:p.name, mem, own, sh, scanned, cpu:p.cpu, io:p.io, start:p.start, role, orphan, parent: orphan ? null : par.name});
+  }
+  for(const [k,g] of fresh){
+    const cur = {mem:g.mem, cpu:g.cpu, io:g.io}, old = groups.get(k);
+    if(old){ old.prev = {mem:V(old,'mem'), cpu:V(old,'cpu'), io:V(old,'io')}; old.cur = cur;
+      Object.assign(old, {exe:g.exe, desc:g.desc || old.desc, own:g.own, sh:g.sh, n:g.n, procs:g.procs, oldest:g.oldest, gone:0}); }
+    else groups.set(k, {...g, prev:{...cur}, cur, gone:0});
+  }
+  for(const [k,g] of groups) if(!fresh.has(k)){
+    g.prev = {mem:V(g,'mem'), cpu:V(g,'cpu'), io:V(g,'io')}; g.cur = {mem:0,cpu:0,io:0}; g.n = 0; g.procs = []; g.own = 0; g.sh = 0;
+    if(++g.gone > 3) groups.delete(k);
+  }
+  S = s; lastAt = performance.now(); ph = 0;
+  order = [...groups.values()].filter(g => !g.gone).sort((a,b) => b.cur.mem - a.cur.mem);
+  const now = Date.now();
+  if(now - lastSlots > 5000){ assignSlots(); lastSlots = now; }
+  if(!selected && order.length) selected = order[0].key;
+  for(const g of groups.values()){ g.hot = g.cur.cpu > 3 ? (g.hot||0)+1 : 0; g.ioHot = g.cur.io > 2 ? (g.ioHot||0)+1 : 0; }
+  renderTotals(); renderBar(); renderDetail(); updateAlerts();
+  if(now - lastFinds > 5000){ renderFinds(); lastFinds = now; }
+  if(now - lastList > 2000){ renderList(); lastList = now; }
+}
+function assignSlots(){
+  const top = order.slice(0,7).map(g => g.key);
+  for(const k of [...slots.keys()]) if(!top.includes(k)) slots.delete(k);
+  const used = new Set(slots.values());
+  for(const k of top) if(!slots.has(k)){ let i = 0; while(used.has(i)) i++; slots.set(k,i); used.add(i); }
+}
+
+/* ---------- panels ---------- */
+function renderTotals(){
+  const s = S, inUse = s.total - s.avail, pct = Math.round(inUse/s.total*100);
+  $('tMem').innerHTML = `${pct}%<small> ${(inUse/1024).toFixed(1)} of ${(s.total/1024).toFixed(1)} GB</small>`;
+  $('tCpu').innerHTML = `${Math.round(s.cpu)}<small>% · ${s.cores} cores</small>`;
+  const da = diskActive(s);
+  $('tIo').innerHTML = da == null ? `${Math.round(s.procs.reduce((a,p)=>a+p.io,0))}<small> MB/s</small>`
+    : `${Math.round(da)}<small>% busy · ${Math.round((s.disk.read||0)+(s.disk.write||0))} MB/s</small>`;
+  const d = s.uptime/86400; $('tUp').innerHTML = d >= 1 ? `${d.toFixed(1)}<small> days</small>` : `${(s.uptime/3600).toFixed(1)}<small> hours</small>`;
+  $('whyTitle').textContent = `Why is memory at ${pct}%?`;
+  $('liveText').textContent = `Live · ${s.host} · ${s.procs.length} processes`;
+  const md = $('mode'); md.hidden = false; md.textContent = s.admin ? 'ADMIN ON' : 'ADMIN OFF'; md.classList.toggle('on', !!s.admin);
+}
+/* Where in-use memory goes, from the resident counters. null when those counters are unavailable. */
+function accounting(){
+  const s = S, km = s.km; if(!km || km.pagedRes == null || km.nonpaged == null) return null;
+  const inUse = s.total - s.avail;
+  const own = order.reduce((a,g)=>a+g.own,0), shared = order.reduce((a,g)=>a+g.sh,0);
+  const pools = km.pagedRes + km.nonpaged, sys = (km.driverRes||0) + (km.codeRes||0) + (km.cacheRes||0);
+  const mod = km.modified || 0, hv = (km.hvRoot||0) + (s.vms||[]).reduce((a,v)=>a+(v.deposited||0),0);
+  return {inUse, own, shared, pools, sys, mod, hv, locked: inUse - own - shared - pools - sys - mod - hv};
+}
+function breakdown(){
+  const s = S, inUse = s.total - s.avail;
+  const top = order.slice(0,7), rest = order.slice(7);
+  const restMem = rest.reduce((a,g)=>a+g.cur.mem,0), appMem = order.reduce((a,g)=>a+g.cur.mem,0);
+  const segs = top.map(g => ({key:g.key, name:label(g), mb:g.cur.mem, color:colorOf(g)}));
+  segs.push({key:'__rest', name:`${rest.length} other apps`, mb:restMem, color:GRAY});
+  const A = accounting();
+  if(A){
+    if(!FAIR && A.shared > 20) segs.push({key:'__sharedm', name:'Shared between apps', mb:A.shared, cls:'sharedm'});
+    segs.push({key:'__kernel', name:'Kernel memory pools', mb:A.pools, cls:'kernel'});
+    segs.push({key:'__sys', name:'Drivers, system code & file cache', mb:A.sys, cls:'sys'});
+    if(A.mod > 30) segs.push({key:'__mod', name:'Waiting to be written to disk', mb:A.mod, cls:'shared'});
+    if(A.hv > 30) segs.push({key:'__hv', name:'Hyper-V hypervisor', mb:A.hv, cls:'hv'});
+    if(A.locked > 50) segs.push({key:'__locked', name: s.admin ? 'Held outside any process' : 'Not yet explained', mb:A.locked, cls:'locked'});
+  } else {
+    const kernel = s.kpaged + s.knonpaged, shared = Math.max(0, inUse - appMem - kernel);
+    segs.push({key:'__kernel', name:'Windows kernel & drivers', mb:kernel, cls:'kernel'});
+    if(shared > 50) segs.push({key:'__shared', name:'Shared files & system', mb:shared, cls:'shared'});
+  }
+  segs.push({key:'__avail', name:'Available (cache + free)', mb:s.avail, cls:'avail'});
+  const hw = s.installed - s.total; if(hw > 64) segs.push({key:'__hw', name:'Reserved by hardware', mb:hw, cls:'hw'});
+  return segs;
+}
+const SEG_INFO = {
+  __rest:'Smaller apps and background services, each under the top seven.',
+  __kernel:'Paged and non-paged pool in RAM: memory Windows and drivers allocate for themselves.',
+  __sys:'Resident driver and kernel code, plus the system file cache.',
+  __sharedm:'Pages several apps map at once, such as shared DLLs and fonts. "With shared" splits them across the apps.',
+  __mod:'Changed pages on their way to the page file or disk.',
+  __hv:'Memory given to the Hyper-V hypervisor to run your VMs and Windows security features.',
+  __locked:'In use but in no process, pool or cache. Usually memory a driver or a virtual machine holds directly.',
+  __shared:'In use but not owned by one app: shared DLLs, mapped files and system caches.',
+  __avail:'Cache Windows can hand back instantly, plus free memory. Not counted as in use.',
+  __hw:'Taken by hardware, usually the graphics chip, before Windows starts.'
+};
+function renderBar(){
+  const segs = breakdown(), sum = segs.reduce((a,x)=>a+x.mb,0) || 1;
+  $('bar').innerHTML = segs.map(x => `<div class="seg ${x.cls||''}" data-k="${esc(x.key)}" title="${esc(x.name)}: ${fmtMB(x.mb)}" style="flex:0 0 ${(x.mb/sum*100).toFixed(2)}%;${x.color?`background:${x.color}`:''}"></div>`).join('');
+  $('legend').innerHTML = segs.map(x => `<div class="li" data-k="${esc(x.key)}" title="${esc(SEG_INFO[x.key]||'Click to see its processes')}"><span class="sw ${x.cls||''}" style="${x.color?`--c:${x.color}`:''}"></span><span class="nm">${esc(x.name)}</span><b>${fmtMB(x.mb)}</b></div>`).join('');
+  const inUse = S.total - S.avail;
+  $('whySub').textContent = `${fmtMB(inUse)} in use out of ${fmtMB(S.total)} usable (${fmtMB(S.installed)} installed).`;
+}
+function onPick(e){ const el = e.target.closest('[data-k]'); if(!el) return; const k = el.dataset.k; if(groups.has(k)){ selected = k; renderDetail(); renderList(); } }
+$('bar').addEventListener('click', onPick); $('legend').addEventListener('click', onPick);
+
+function renderFinds(){
+  const s = S, inUse = s.total - s.avail, pct = Math.round(inUse/s.total*100), out = [];
+  const top = order.slice(0,3);
+  out.push(['info', `<b>${pct}% in use</b> is ${fmtMB(inUse)} of the ${fmtMB(s.total)} Windows can use. The biggest users are ${top.map(g=>`<b>${esc(label(g))}</b> (${fmtMB(g.cur.mem)}, ${g.n} processes)`).join(', ')}.`]);
+  const A = accounting();
+  if(A){
+    if(s.deep){ const all = s.deep.scanned + s.deep.skipped;
+      out.push(['info', s.admin
+        ? `<b>Admin mode is on.</b> Shared memory is measured for ${s.deep.scanned} of ${all} processes. Windows protects the rest even from admins.`
+        : `<b>Admin mode is off.</b> Shared memory is measured for your own ${s.deep.scanned} processes, not the ${s.deep.skipped} services and system processes. Run the collector from an admin PowerShell to include them.`]); }
+    else out.push(['info', 'Measuring shared memory. The first scan takes a few seconds.']);
+    if(A.locked > 1024){
+      const vms = (s.vms||[]).map(v => { const wsl = /^[0-9a-f-]{36}$/i.test(v.name) && groups.has('vmmemwsl'); const g = groups.get(wsl ? 'vmmemwsl' : 'vmmem');
+        return {name: wsl ? 'the WSL / Docker VM' : v.name, mb:v.mb, vis: g ? g.own : 0, wsl}; });
+      let h = `<b>${fmtMB(A.locked)} is in use but sits in no process, pool or cache.</b> That's memory a driver or virtual machine holds directly.`;
+      if(!s.admin) h += ' Part of it may be shared memory inside services, which admin mode measures.';
+      if(vms.length) h += ' Your VMs: ' + vms.map(v => `<b>${esc(v.name)}</b> is sized at ${fmtMB(v.mb)} with ${fmtMB(v.vis)} showing in its process`).join('; ')
+        + '. Memory a VM holds directly never shows up in its process. To see which one it is, shut one down (<code>wsl --shutdown</code> for WSL, or quit the app that owns the other) and watch this slice.';
+      out.push(['why', h]);
+      for(const v of vms) if(v.wsl && v.mb > s.installed*.4)
+        out.push(['fix', `WSL is allowed to grow to <b>${fmtMB(v.mb)}</b>, half your RAM, which is the default. A limit in <code>%UserProfile%\\.wslconfig</code> such as <code>[wsl2]</code> <code>memory=8GB</code> keeps it from holding more after big builds.`]);
+    }
+  }
+  const days = s.uptime/86400;
+  if(days > 3) out.push(['why', `This laptop has been on for <b>${days.toFixed(1)} days</b> without a restart. Apps that run this long build up caches, tabs and helper processes they no longer need.`]);
+  const stale = order.filter(g => g.cur.mem > 700 && g.oldest && Date.now()-g.oldest > 3*86400000 && g.key !== 'system' && g.key !== 'memory compression').slice(0,3);
+  for(const g of stale) out.push(['why', `<b>${esc(label(g))}</b> has been open since ${fmtDate(g.oldest)} and holds <b>${fmtMB(g.cur.mem)}</b> across ${g.n} processes. Closing and reopening it gives most of that back.`]);
+  const mc = groups.get('memory compression');
+  if(mc && mc.cur.mem > 800) out.push(['why', `Windows is compressing <b>${fmtMB(mc.cur.mem)}</b> of app memory to make room. It only does that when RAM runs short, so this is a sign of pressure.`]);
+  if(s.knonpaged > 1400) out.push(['why', `Drivers hold <b>${fmtMB(s.knonpaged)}</b> of non-paged memory, which is high (under 1 GB is typical). VPN, endpoint security and virtualization drivers are the usual sources.`]);
+  for(const g of order){ const wv = g.procs.filter(p => p.role === 'web view'); if(wv.length >= 8)
+    out.push(['why', `<b>${esc(label(g))}</b> runs <b>${wv.length} hidden web-view processes</b> using ${fmtMB(wv.reduce((a,p)=>a+p.mem,0))}.`]); }
+  const left = []; for(const g of order) for(const p of g.procs) if(p.orphan && LEFTOVER.has(p.name.toLowerCase())) left.push(p);
+  if(left.length >= 3) out.push(['fix', `<b>${left.length} leftover shell and Node processes</b> are still running after the window or tool that started them closed (${fmtMB(left.reduce((a,p)=>a+p.mem,0))}). These often come from closed terminals and AI tool sessions.`]);
+  if(s.commit > s.installed) out.push(['info', `Apps have reserved <b>${fmtMB(s.commit)}</b>, more than the ${fmtMB(s.installed)} installed, so Windows backs the rest with the page file on disk.`]);
+  out.push(['info', `The other <b>${fmtMB(s.avail)}</b> is cache and free memory Windows hands back the moment an app asks, so it isn't counted as in use.`]);
+  $('finds').innerHTML = out.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('');
+}
+function renderDetail(){
+  const g = groups.get(selected); if(!g){ return; }
+  $('dhead').innerHTML = `<span class="sw" style="--c:${colorOf(g)}"></span><span class="big">${esc(label(g))}</span><span>${esc(g.exe)}</span><span>${g.n} processes · ${fmtMB(g.own)} own + ${fmtMB(g.sh)} shared · ${fmtCpu(g.cur.cpu)} CPU · ${fmtIO(g.cur.io)}</span>`;
+  const wv = g.procs.filter(p=>p.role==='web view').length;
+  $('dnote').textContent = (g.oldest ? `Oldest process started ${fmtDate(g.oldest)} (${ago(g.oldest)} ago). ` : '') + (wv ? `Includes ${wv} web-view helpers it owns.` : '');
+  const rows = g.procs.slice().sort((a,b)=>b.mem-a.mem);
+  const shown = rows.slice(0,60);
+  $('dbody').innerHTML = shown.map(p => `<tr><td class="nm">${esc(p.name)}${p.role?`<span class="pill">${p.role}</span>`:''}${p.orphan&&LEFTOVER.has(p.name.toLowerCase())?'<span class="pill or">leftover</span>':''}</td><td>${p.pid}</td><td>${fmtMB(p.own)}</td><td>${p.scanned ? fmtMB(p.sh) : '<span style="color:var(--muted)">–</span>'}</td><td>${fmtCpu(p.cpu)}</td><td>${fmtIO(p.io)}</td><td>${fmtDate(p.start)}</td><td class="nm">${p.parent?esc(p.parent):'<span style="color:var(--muted)">closed</span>'}</td></tr>`).join('')
+    + (rows.length > 60 ? `<tr><td class="nm" colspan="7">and ${rows.length-60} more</td></tr>` : '');
+}
+function renderList(){
+  $('allSub').textContent = `${order.length} apps, sorted by memory.`;
+  $('abody').innerHTML = order.map(g => `<tr data-k="${esc(g.key)}" class="${g.key===selected?'sel':''}"><td class="nm"><span class="sw" style="--c:${colorOf(g)}"></span> ${esc(label(g))}</td><td>${g.n}</td><td>${fmtMB(g.cur.mem)}</td><td>${fmtMB(g.sh)}</td><td>${fmtCpu(g.cur.cpu)}</td><td>${fmtIO(g.cur.io)}</td><td>${g.oldest?ago(g.oldest):'–'}</td></tr>`).join('');
+}
+document.querySelectorAll('.toggle button[data-fair]').forEach(b => b.addEventListener('click', () => {
+  FAIR = b.dataset.fair === '1';
+  document.querySelectorAll('.toggle button[data-fair]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  lastFinds = 0; lastList = 0; if(S) ingest(S);
+}));
+$('abody').addEventListener('click', e => { const tr = e.target.closest('tr[data-k]'); if(tr){ selected = tr.dataset.k; renderDetail(); renderList(); } });
+
+/* ---------- CPU and disk: "why" sections that appear above 50% ---------- */
+const ALERT_ON = 50, ALERT_OFF = 40;   // shows above 50% (5-second average), hides again below 40%
+const act = {cpu:{hist:[], on:false, pinned:false, avg:0}, disk:{hist:[], on:false, pinned:false, avg:0}};
+let lastAlerts = 0;
+const KNOWN = [
+  [/^(msmpeng|mpdefendercoreservice|nissrv)$/, 'Microsoft Defender is scanning files. That often follows big downloads, builds or new model files, and it stops by itself.'],
+  [/^sentinel/, "SentinelOne endpoint security is scanning. IT manages it, so it can't be paused from here."],
+  [/^(searchindexer|searchprotocolhost|searchfilterhost)$/, 'Windows Search is indexing new or changed files.'],
+  [/^vmmem/, 'This is work inside the WSL or Docker virtual machine. Run <code>docker stats</code>, or <code>top</code> inside WSL, to see which container or command.'],
+  [/^memory compression$/, 'Windows is compressing memory because RAM is short.'],
+  [/^system$/, 'This is the Windows kernel and drivers. Sustained System activity usually comes from a driver: VPN, security or storage.'],
+  [/^(tiworker|trustedinstaller|msiexec|wuauclt|usocoreworker|mousocoreworker)$/, 'Windows Update or an installer is running.'],
+  [/^onedrive/, 'OneDrive is syncing files.'],
+  [/^(node|python|pythonw|dotnet|msbuild|cl|link|java|cargo|rustc|go|gradle|npm|bun|deno|vbcscompiler)$/, 'Usually a build, test run, script or dev server.'],
+  [/^claude$/, 'Claude is working: streaming replies, running tools or agents.'],
+  [/^(msedge|chrome|firefox)$/, "Usually a busy tab or web app. The browser's own task manager (Shift+Esc) shows which one."],
+  [/^(ms-teams|teams|zoom|slack)$/, 'Usually a call, screen share or video.'],
+  [/^ollama/, 'A local AI model is generating or loading.'],
+  [/^(cursor|code|devenv)$/, 'The editor: language servers, indexing or extensions.'],
+  [/^sqlservr$/, 'SQL Server is running queries or maintenance.'],
+  [/^svchost$/, "A Windows service host. Task Manager's Services tab shows which service."],
+  [/^(pangpa|pangps)$/, 'GlobalProtect VPN.'],
+  [/^(git|git-remote-https|ssh)$/, 'Git commands. Editors and tools often run these in the background to check repository status.'],
+  [/^wmiprvse$/, 'Windows Management Instrumentation answering queries, often from security or monitoring tools polling the system.'],
+  [/^(pwsh|powershell|cmd|conhost)$/, 'Scripts or terminals. The process list shows what started each one.']
+];
+const explain = g => { for(const [re,txt] of KNOWN) if(re.test(g.key)) return txt; return ''; };
+const fmtDur = s => s < 60 ? `${s} seconds` : s < 3600 ? `${Math.round(s/60)} minute${Math.round(s/60)===1?'':'s'}` : `${(s/3600).toFixed(1)} hours`;
+function diskActive(s){ const ds = s && s.disk && s.disk.disks; return ds && ds.length ? Math.max(...ds.map(d => d.active)) : null; }
+
+function updateAlerts(){
+  const vals = {cpu:S.cpu, disk:diskActive(S)};
+  let changed = false;
+  for(const k of ['cpu','disk']){ const a = act[k], v = vals[k];
+    if(v == null){ if(a.on){ a.on = false; changed = true; } continue; }
+    a.hist.push(v); if(a.hist.length > 5) a.hist.shift();
+    a.avg = a.hist.reduce((x,y)=>x+y,0)/a.hist.length;
+    if(!a.on && a.avg > ALERT_ON){ a.on = true; changed = true; } else if(a.on && a.avg < ALERT_OFF){ a.on = false; changed = true; } }
+  $('tCpuBtn').classList.toggle('hot', act.cpu.on); $('tDiskBtn').classList.toggle('hot', act.disk.on);
+  if(changed || Date.now()-lastAlerts > 2000) renderAlerts();
+}
+function segsHtml(segs, fmt){
+  const sum = segs.reduce((a,x)=>a+x.v,0) || 1;
+  return `<div class="bar">${segs.map(x => `<div class="seg ${x.cls||''}" data-k="${esc(x.key)}" title="${esc(x.name)}: ${fmt(x.v)}" style="flex:0 0 ${(x.v/sum*100).toFixed(2)}%;${x.color?`background:${x.color}`:''}"></div>`).join('')}</div>`
+    + `<div class="legend">${segs.map(x => `<div class="li" data-k="${esc(x.key)}"><span class="sw ${x.cls||''}" style="${x.color?`--c:${x.color}`:''}"></span><span class="nm">${esc(x.name)}</span><b>${fmt(x.v)}</b></div>`).join('')}</div>`;
+}
+function panelHtml(kind, title, sub, body, finds){
+  const a = act[kind], tag = a.on ? '<span class="mode warn">OVER 50%</span>' : '<span class="mode">PINNED</span>';
+  return `<section class="panel"><div class="phead"><div><h2>${title}</h2><p class="sub">${sub}</p></div>${tag}</div>${body}`
+    + `<ul class="finds">${finds.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('')}</ul></section>`;
+}
+function busiest(g, m){ return g.procs.slice().sort((a,b)=>b[m]-a[m])[0]; }
+function cpuPanel(){
+  const s = S, byCpu = [...order].sort((a,b)=>b.cur.cpu-a.cur.cpu);
+  const top = byCpu.slice(0,7).filter(g => g.cur.cpu >= .3), rest = byCpu.slice(top.length);
+  const restCpu = rest.reduce((a,g)=>a+g.cur.cpu,0), appsCpu = byCpu.reduce((a,g)=>a+g.cur.cpu,0);
+  const intr = s.cpux ? (s.cpux.interrupt||0)+(s.cpux.dpc||0) : 0, other = Math.max(0, s.cpu-appsCpu-intr);
+  const segs = top.map(g => ({key:g.key, name:label(g), v:g.cur.cpu, color:colorOf(g)}));
+  if(restCpu > .2) segs.push({key:'__rest', name:`${rest.filter(g=>g.cur.cpu > .05).length} other apps`, v:restCpu, color:GRAY});
+  if(intr > .3) segs.push({key:'__intr', name:'Interrupts & drivers', v:intr, cls:'kernel'});
+  if(other > .5) segs.push({key:'__uncharged', name:'Not charged to an app', v:other, cls:'shared'});
+  segs.push({key:'__idle', name:'Idle', v:Math.max(0, 100-Math.max(s.cpu, appsCpu+intr)), cls:'avail'});
+  const out = [], top3 = byCpu.slice(0,3).filter(g => g.cur.cpu >= 1);
+  out.push(['info', `<b>${Math.round(s.cpu)}% of ${s.cores} cores</b> are busy.` + (top3.length ? ` The biggest users are ${top3.map(g=>`<b>${esc(label(g))}</b> (${fmtCpu(g.cur.cpu)})`).join(', ')}.` : '')]);
+  for(const g of byCpu.slice(0,4)){ if(g.cur.cpu < Math.max(4, s.cpu*.08)) continue;
+    const p = busiest(g,'cpu'), why = explain(g);
+    out.push(['why', `<b>${esc(label(g))}</b> is using <b>${fmtCpu(g.cur.cpu)}</b>`
+      + (g.n > 1 && p ? ` across ${g.n} processes. The busiest is ${esc(p.name)} (PID ${p.pid}, ${fmtCpu(p.cpu)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
+      + (g.hot >= 10 ? ` It has been busy for ${fmtDur(g.hot)}.` : ' It just got busy.') + (why ? ' '+why : '')]); }
+  if(other > 8) out.push(['why', `<b>${fmtCpu(other)}</b> isn't charged to any app still running. It's usually short-lived processes that start and finish between readings, such as git commands, scripts and build steps, or Windows itself.`]);
+  if(intr > 8) out.push(['why', `Interrupts and driver work take <b>${fmtCpu(intr)}</b>. No app is charged for that time. Network, VPN, storage and USB drivers are the usual sources.`]);
+  const mc = groups.get('memory compression');
+  if(mc && mc.cur.cpu > 3) out.push(['why', `Windows is spending ${fmtCpu(mc.cur.cpu)} compressing memory because RAM is short. Freeing memory brings this down.`]);
+  const maxed = byCpu.flatMap(g => g.procs.map(p => ({p,g}))).filter(x => x.p.cpu > 100/s.cores*.9).sort((a,b)=>b.p.cpu-a.p.cpu)[0];
+  if(maxed) out.push(['info', `${esc(maxed.p.name)} (PID ${maxed.p.pid}, part of ${esc(label(maxed.g))}) is maxing out a whole core. That's typical of a single-threaded task, which stays slow however many cores are free.`]);
+  if(!out.some(x => x[0] === 'why')) out.push(['info', 'The load is spread across many apps. No single one stands out.']);
+  return panelHtml('cpu', `Why is CPU at ${Math.round(s.cpu)}%?`, 'Share of all cores, by app, right now.', segsHtml(segs, fmtCpu), out);
+}
+function diskPanel(){
+  const s = S, d = s.disk || {}, ds = (d.disks||[]).slice().sort((a,b)=>b.active-a.active), active = diskActive(s) || 0;
+  const read = d.read||0, write = d.write||0, pin = d.pagesIn||0, pout = d.pagesOut||0, paging = pin+pout;
+  const byIo = [...order].sort((a,b)=>b.cur.io-a.cur.io), top = byIo.slice(0,7).filter(g => g.cur.io >= .05), rest = byIo.slice(top.length);
+  const restIo = rest.reduce((a,g)=>a+g.cur.io,0), appsIo = byIo.reduce((a,g)=>a+g.cur.io,0);
+  const segs = top.map(g => ({key:g.key, name:label(g), v:g.cur.io, color:colorOf(g)}));
+  if(restIo > .05) segs.push({key:'__rest', name:`${rest.filter(g=>g.cur.io > .01).length} other apps`, v:restIo, color:GRAY});
+  if(paging > .5) segs.push({key:'__paging', name:'Page file (memory)', v:paging, cls:'locked'});
+  const out = [];
+  out.push(['info', ds.filter(x => x.active >= 20).map(x => `Disk <b>${esc(x.name)}</b> is busy <b>${Math.round(x.active)}%</b> of the time`).join('; ') + `. It is reading ${fmtIO(read)} and writing ${fmtIO(write)}.`]);
+  if(paging > 2 && (paging > .2*(read+write) || paging > 20))
+    out.push(['why', `Windows is moving <b>${fmtIO(paging)}</b> between memory and the page file (${fmtIO(pin)} in, ${fmtIO(pout)} out). That happens when RAM is short, so freeing memory would quiet the disk.`]);
+  for(const g of byIo.slice(0,4)){ if(g.cur.io < Math.max(2, appsIo*.15)) continue;
+    const p = busiest(g,'io'), why = explain(g);
+    out.push(['why', `<b>${esc(label(g))}</b> is reading and writing <b>${fmtIO(g.cur.io)}</b>`
+      + (g.n > 1 && p ? `. The busiest process is ${esc(p.name)} (PID ${p.pid}, ${fmtIO(p.io)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
+      + (g.ioHot >= 10 ? ` It has been at it for ${fmtDur(g.ioHot)}.` : '') + (why ? ' '+why : '')]); }
+  if(d.queue != null && d.queue > 4) out.push(['why', `<b>${Math.round(d.queue)} requests</b> are waiting for the disk, so apps that need it feel slow until it catches up.`]);
+  if(!out.some(x => x[0] === 'why')) out.push(['info', 'The disk is busy but no app stands out. Short bursts like this are often Windows housekeeping: indexing, updates or the page file.']);
+  out.push(['info', "Per-app numbers count every read and write, network included, so treat them as a lead. Task Manager's Disk column counts disk only."]);
+  return panelHtml('disk', `Why is the disk at ${Math.round(active)}%?`, 'Reads and writes by app, right now.', segs.length ? segsHtml(segs, fmtIO) : '', out);
+}
+function renderAlerts(){
+  lastAlerts = Date.now(); if(!S) return;
+  let html = '';
+  if(act.cpu.on || act.cpu.pinned) html += cpuPanel();
+  if(act.disk.on || act.disk.pinned) html += diskPanel();
+  $('alerts').innerHTML = html;
+}
+$('alerts').addEventListener('click', onPick);
+for(const [id,k] of [['tCpuBtn','cpu'],['tDiskBtn','disk']]) $(id).addEventListener('click', () => {
+  act[k].pinned = !act[k].pinned; $(id).setAttribute('aria-pressed', act[k].pinned); renderAlerts();
+  if(act[k].pinned) $('alerts').scrollIntoView({block:'nearest', behavior: RM ? 'auto' : 'smooth'}); });
+
+/* ---------- lamp ---------- */
+const cv = $('lamp'), ctx = cv.getContext('2d');
+let W = 0, H = 0, dpr = 1, scaleS = 0;
+new ResizeObserver(() => { const r = cv.getBoundingClientRect(); dpr = Math.min(2, devicePixelRatio||1); W = r.width; H = r.height; cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }).observe(cv);
+const blobs = new Map(); let parts = []; const SPARK_LIFE = 1.3;
+const yAt = c => { const b = H-34, tp = 40; return b - Math.sqrt(clamp(c/25))*(b-tp); };
+const Lamp = { draw(dt){
+  const bg = ctx.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#231f1d'); bg.addColorStop(1,'#3a2a20'); ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
+  const hg = ctx.createRadialGradient(W/2,H+20,0,W/2,H+20,W*.6); hg.addColorStop(0,rgba(C.hot,.16)); hg.addColorStop(1,rgba(C.hot,0)); ctx.fillStyle = hg; ctx.fillRect(0,0,W,H);
+  ctx.font = '9.5px "JetBrains Mono", Consolas, monospace'; ctx.textAlign = 'left'; ctx.lineWidth = 1;
+  [0,1,5,25].forEach(c => { const y = yAt(c); ctx.setLineDash([2,6]); ctx.strokeStyle = rgba(C.ink,.12); ctx.beginPath(); ctx.moveTo(8,y); ctx.lineTo(W-8,y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = C.muted; ctx.fillText(c === 25 ? '25%+ CPU' : c+'%', 10, y-5); });
+  if(!S) return;
+  const shown = order.slice(0,12), keys = new Set(shown.map(g=>g.key));
+  for(const g of shown) if(!blobs.has(g.key)) blobs.set(g.key, {g, x: W*(.1+.8*Math.random()), y: H-40, vx:0, vy:0, seed: Math.random()*6, acc:0, a:0});
+  const sumMem = shown.reduce((a,g)=>a+Math.max(1,V(g,'mem')),0) || 1;
+  const target = Math.sqrt(.3*W*H/(Math.PI*sumMem));
+  scaleS = scaleS ? lerp(scaleS, target, 1-Math.exp(-dt*2)) : target;
+  const list = [...blobs.values()];
+  for(const b of list){ const g = groups.get(b.g.key) || b.g; b.g = g; const live = keys.has(g.key);
+    b.a = lerp(b.a, live ? 1 : 0, 1-Math.exp(-dt*3)); if(!live && b.a < .02){ blobs.delete(g.key); continue; }
+    b.r = clamp(scaleS*Math.sqrt(Math.max(1,V(g,'mem'))), 10, Math.min(W,H)*.22); }
+  const bs = [...blobs.values()];
+  if(dt > 0){ const d = Math.min(dt,.05);
+    for(const b of bs){ const ty = yAt(V(b.g,'cpu')); b.vy += (ty-b.y)*3.2*d; b.vy *= 1-1.6*d; b.vx += Math.sin(t*.35+b.seed)*14*d; b.vx *= 1-1.2*d; }
+    for(let i=0;i<bs.length;i++) for(let j=i+1;j<bs.length;j++){ const a=bs[i], c=bs[j], dx=c.x-a.x, dy=c.y-a.y, dd=Math.hypot(dx,dy)||.01, min=a.r+c.r+6;
+      if(dd < min){ const o=(min-dd)/2, nx=dx/dd, ny=dy/dd; a.x-=nx*o*.6; a.y-=ny*o*.3; c.x+=nx*o*.6; c.y+=ny*o*.3; a.vx-=nx*o*2; c.vx+=nx*o*2; } }
+    for(const b of bs){ b.x += b.vx*d; b.y += b.vy*d; b.x = clamp(b.x, b.r+8, W-b.r-8); b.y = clamp(b.y, b.r+8, H-b.r-8);
+      if(!RM){ const io = V(b.g,'io'); b.acc += (io > .01 ? Math.min(60, 4+io*4) : 0)*d; while(b.acc >= 1){ b.acc -= 1; const an = Math.random()*Math.PI*2, sp = 60+Math.random()*80;
+        parts.push({x:b.x+Math.cos(an)*b.r, y:b.y+Math.sin(an)*b.r, vx:Math.cos(an)*sp, vy:Math.sin(an)*sp-10, life:SPARK_LIFE, c:colorOf(b.g), k:b.g.key}); } } }
+    if(parts.length > 800) parts.splice(0, parts.length-800);
+  }
+  const hl = hoverKey || null;
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  parts = parts.filter(q => { q.life -= dt; if(q.life <= 0) return false; q.x += q.vx*dt; q.y += q.vy*dt; q.vy -= 20*dt;
+    const al = clamp(q.life/SPARK_LIFE)*(hl && hl!==q.k ? .2 : 1);
+    // A sparkle: a fading trail behind it, a soft halo and a bright white-hot core
+    ctx.strokeStyle = mixW(q.c,.5,al*.55); ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(q.x-q.vx*.07, q.y-q.vy*.07); ctx.lineTo(q.x,q.y); ctx.stroke();
+    ctx.fillStyle = mixW(q.c,.4,al*.3); ctx.beginPath(); ctx.arc(q.x,q.y,5,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = mixW(q.c,.85,al); ctx.beginPath(); ctx.arc(q.x,q.y,2.2,0,Math.PI*2); ctx.fill(); return true; });
+  ctx.globalCompositeOperation = 'source-over';
+  for(const b of bs.sort((a,c)=>c.r-a.r)){ const g = b.g, col = colorOf(g), cpu = V(g,'cpu');
+    ctx.globalAlpha = b.a * (hl && hl !== g.key ? .25 : 1);
+    const w1 = RM ? 0 : .03+Math.min(.05,cpu/300), sp = .8+cpu*.12;
+    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 14+Math.min(26,cpu*2);
+    const gr = ctx.createRadialGradient(b.x-b.r*.3,b.y-b.r*.35,b.r*.1,b.x,b.y,b.r*1.05);
+    gr.addColorStop(0,mixW(col,.55)); gr.addColorStop(.6,col); gr.addColorStop(1,mixB(col,.3,.85));
+    ctx.fillStyle = gr; ctx.beginPath();
+    for(let i=0;i<=28;i++){ const th=i/28*Math.PI*2, r=b.r*(1+w1*Math.sin(3*th+t*sp+b.seed)+w1*.6*Math.sin(5*th-t*sp*.7)), x=b.x+Math.cos(th)*r, y=b.y+Math.sin(th)*r; if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y); }
+    ctx.closePath(); ctx.fill(); ctx.restore();
+    if(g.key === selected){ ctx.strokeStyle = C.hot; ctx.lineWidth = 2; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.arc(b.x,b.y,b.r+7,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 4; ctx.textAlign = 'center'; ctx.fillStyle = C.ink;
+    ctx.font = `600 ${Math.round(clamp(b.r*.36,10,14))}px "DM Sans", "Segoe UI", sans-serif`;
+    let nm = label(g); while(nm.length > 3 && ctx.measureText(nm).width > b.r*1.8) nm = nm.slice(0,-2);
+    if(nm !== label(g)) nm += '…';
+    ctx.fillText(nm, b.x, b.y + (b.r > 30 ? -2 : 4));
+    if(b.r > 30){ ctx.font = '10.5px "JetBrains Mono", Consolas, monospace'; ctx.fillText(fmtMB(V(g,'mem')), b.x, b.y+12); }
+    if(b.r > 44){ ctx.fillStyle = C.ink2; ctx.fillText(`${fmtCpu(cpu)} · ${g.n}p`, b.x, b.y+25); }
+    ctx.restore(); }
+  ctx.globalAlpha = 1;
+},
+  hit(x,y){ let best=null, bd=1e9; for(const b of blobs.values()){ const d=Math.hypot(x-b.x,y-b.y); if(d<b.r+6 && d<bd && b.a>.5){ bd=d; best=b; } } return best ? best.g : null; }
+};
+
+const totalIO = () => S ? S.procs.reduce((a,p)=>a+p.io,0) : 0;
+const dimFor = key => !hoverKey || hoverKey === key ? 1 : .22;
+function box(x,y,w,h,r){ ctx.beginPath(); if(ctx.roundRect) ctx.roundRect(x,y,Math.max(0,w),Math.max(0,h),r); else ctx.rect(x,y,w,h); }
+function fitText(s, max){ if(ctx.measureText(s).width <= max) return s; while(s.length > 2 && ctx.measureText(s+'…').width > max) s = s.slice(0,-1); return s+'…'; }
+
+/* ---------- orbit: the session-viz floor, with your PC as the hub ---------- */
+const Orbit = {
+  pulses: [], acc: {}, seats: new Map(), N: 12,
+  geo(){ const k = clamp(W/620,.62,1.15), rx = Math.min(W*.39, H*1.05, 420), ry = Math.min(rx*.42, H*.3); return {cx:W/2, cy:H*.53, rx, ry, k}; },
+  seat(){
+    const n = W < 700 ? 8 : 12; if(n !== this.N){ this.N = n; this.seats.clear(); }
+    const top = order.slice(0,this.N), keys = new Set(top.map(g=>g.key));
+    for(const k of [...this.seats.keys()]) if(!keys.has(k)) this.seats.delete(k);
+    const used = new Set(this.seats.values());
+    for(const g of top) if(!this.seats.has(g.key)){ let i = 0; while(used.has(i)) i++; this.seats.set(g.key,i); used.add(i); }
+    return top;
+  },
+  draw(dt){
+    const g0 = this.geo(); ctx.fillStyle = C.stage; ctx.fillRect(0,0,W,H);
+    ctx.save(); ctx.translate(g0.cx,g0.cy); ctx.scale(1,g0.ry/g0.rx);
+    const fg = ctx.createRadialGradient(0,0,0,0,0,g0.rx*1.3); fg.addColorStop(0,'rgba(74,53,38,.95)'); fg.addColorStop(.7,'rgba(74,53,38,.32)'); fg.addColorStop(1,'rgba(74,53,38,0)');
+    ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(0,0,g0.rx*1.3,0,Math.PI*2); ctx.fill(); ctx.restore();
+    [.34,.67,1].forEach(k => { ctx.beginPath(); ctx.ellipse(g0.cx,g0.cy,g0.rx*k,g0.ry*k,0,0,Math.PI*2); ctx.setLineDash(k < 1 ? [3,6] : []);
+      ctx.strokeStyle = k < 1 ? 'rgba(168,137,107,.22)' : 'rgba(168,137,107,.5)'; ctx.lineWidth = 1; ctx.stroke(); });
+    ctx.setLineDash([]);
+    if(!S) return;
+    const top = this.seat(), maxMem = Math.max(1, ...top.map(g=>V(g,'mem')));
+    const hx = g0.cx, hy = g0.cy-8*g0.k, hr = 26*g0.k; this.hub = {x:hx, y:hy, r:hr};
+    const ns = top.map(g => { const i = this.seats.get(g.key), a = -Math.PI/2+(i+.5)*Math.PI*2/this.N, sc = (.82+(Math.sin(a)+1)/2*.3)*g0.k;
+      return {g, x:g0.cx+Math.cos(a)*g0.rx, y:g0.cy+Math.sin(a)*g0.ry, sc, r:(6+Math.sqrt(V(g,'mem')/maxMem)*24)*sc}; });
+    this.ns = ns; const at = new Map(ns.map(n => [n.g.key, n]));
+    for(const n of ns){ ctx.globalAlpha = dimFor(n.g.key); ctx.beginPath(); ctx.moveTo(hx,hy); ctx.lineTo(n.x,n.y); ctx.strokeStyle = 'rgba(168,137,107,.42)'; ctx.lineWidth = 1.2; ctx.stroke(); }
+    ctx.globalAlpha = 1;
+    if(dt > 0 && !RM){
+      for(const n of ns){ const a = this.acc[n.g.key] || (this.acc[n.g.key] = {c:Math.random(), d:Math.random()});
+        a.c += Math.min(12, Math.sqrt(V(n.g,'cpu'))*2.4)*dt; a.d += Math.min(12, Math.sqrt(V(n.g,'io'))*2.4)*dt;
+        while(a.c >= 1){ a.c -= 1; this.pulses.push({k:n.g.key, dir:1, u:0, s:.55+Math.random()*.3}); }
+        while(a.d >= 1){ a.d -= 1; this.pulses.push({k:n.g.key, dir:-1, u:0, s:.5+Math.random()*.3}); } }
+      if(this.pulses.length > 500) this.pulses.splice(0, this.pulses.length-500);
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    this.pulses = this.pulses.filter(q => { q.u += q.s*dt; const n = at.get(q.k); if(q.u >= 1 || !n) return false;
+      const u = q.dir > 0 ? q.u : 1-q.u, x = hx+(n.x-hx)*u, y = hy+(n.y-hy)*u, al = dimFor(q.k), col = colorOf(n.g);
+      if(q.dir > 0){ ctx.fillStyle = mixW(col,.35,.22*al); ctx.beginPath(); ctx.arc(x,y,6*g0.k,0,7); ctx.fill();
+        ctx.fillStyle = mixW(col,.55,.95*al); ctx.beginPath(); ctx.arc(x,y,2.3*g0.k,0,7); ctx.fill(); }
+      else { const dx = hx-n.x, dy = hy-n.y, L = Math.hypot(dx,dy)||1; ctx.strokeStyle = mixW(col,.75,.9*al); ctx.lineWidth = 2*g0.k; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-dx/L*8*g0.k, y-dy/L*8*g0.k); ctx.stroke(); }
+      return true; });
+    ctx.globalCompositeOperation = 'source-over'; ctx.lineCap = 'butt';
+    const used = S.total-S.avail;
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(hx,hy+hr*.95,hr*1.15,hr*.32,0,0,7); ctx.fill();
+    ctx.save(); ctx.shadowColor = rgba(C.hot,.8); ctx.shadowBlur = (10+S.cpu*.4)*g0.k;
+    const hg = ctx.createRadialGradient(hx-hr*.35,hy-hr*.4,hr*.1,hx,hy,hr); hg.addColorStop(0,'#ffffff'); hg.addColorStop(.55,'#fdf4e3'); hg.addColorStop(1,'#b89a76');
+    ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(hx,hy,hr,0,7); ctx.fill(); ctx.restore();
+    ctx.fillStyle = '#1f1c1a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${Math.round(12*g0.k)}px "JetBrains Mono", Consolas, monospace`; ctx.fillText(Math.round(used/S.total*100)+'%', hx, hy-5*g0.k);
+    ctx.font = `${Math.round(8.5*g0.k)}px "JetBrains Mono", Consolas, monospace`; ctx.fillText('MEM', hx, hy+8*g0.k);
+    ctx.textBaseline = 'alphabetic';
+    for(const n of [...ns].sort((a,b)=>a.y-b.y)){ const g = n.g, col = colorOf(g), cpu = V(g,'cpu'), fs = Math.max(.9,g0.k); ctx.globalAlpha = dimFor(g.key);
+      ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(n.x,n.y+n.r*.95,n.r*1.1,n.r*.32,0,0,7); ctx.fill();
+      ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = Math.min(40, 6+cpu*1.5);
+      const ng = ctx.createRadialGradient(n.x-n.r*.35,n.y-n.r*.4,n.r*.1,n.x,n.y,n.r); ng.addColorStop(0,mixW(col,.6)); ng.addColorStop(.55,col); ng.addColorStop(1,mixB(col,.45));
+      ctx.fillStyle = ng; ctx.beginPath(); ctx.arc(n.x,n.y,n.r,0,7); ctx.fill(); ctx.restore();
+      const ar = n.r+4*n.sc; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(n.x,n.y,ar,0,Math.PI*2); ctx.strokeStyle = rgba(C.ink,.08); ctx.stroke();
+      ctx.beginPath(); ctx.arc(n.x,n.y,ar,-Math.PI/2,-Math.PI/2+Math.sqrt(clamp(cpu/25))*Math.PI*2); ctx.strokeStyle = mixW(col,.35); ctx.lineCap = 'round'; ctx.stroke(); ctx.lineCap = 'butt';
+      if(g.key === selected){ ctx.strokeStyle = C.hot; ctx.lineWidth = 2; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.arc(n.x,n.y,ar+5,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.font = `600 ${Math.round(12*fs)}px "DM Sans", "Segoe UI", sans-serif`;
+      ctx.fillText(fitText(label(g), 118*fs), n.x, n.y+n.r+17*fs);
+      ctx.fillStyle = C.ink2; ctx.font = `${Math.round(10*fs)}px "JetBrains Mono", Consolas, monospace`;
+      ctx.fillText(W > 560 ? `${fmtMB(V(g,'mem'))} · ${fmtCpu(cpu)}` : fmtMB(V(g,'mem')), n.x, n.y+n.r+30*fs); }
+    ctx.globalAlpha = 1; ctx.textAlign = 'left'; ctx.fillStyle = C.ink2; ctx.font = '11px "JetBrains Mono", Consolas, monospace';
+    ctx.fillText(fitText(`Σ CPU ${Math.round(S.cpu)}% · MEM ${(used/1024).toFixed(1)} of ${(S.total/1024).toFixed(1)} GB · I/O ${fmtIO(totalIO())}`, W-24), 12, 20);
+  },
+  hit(x,y){ if(!this.ns) return null; if(this.hub && Math.hypot(x-this.hub.x,y-this.hub.y) < this.hub.r+4) return 'total';
+    let best = null, bd = 1e9; for(const n of this.ns){ const d = Math.hypot(x-n.x,y-n.y); if(d < n.r+12 && d < bd){ bd = d; best = n; } } return best ? best.g : null; }
+};
+
+/* ---------- blox: a channel strip per app ---------- */
+const Desk = {
+  peaks: {},
+  draw(dt){
+    ctx.fillStyle = C.stage; ctx.fillRect(0,0,W,H);
+    if(!S) return;
+    const used = S.total-S.avail;
+    const cols = order.slice(0, W < 700 ? 8 : 12).map(g => ({g, key:g.key, name:label(g), color:colorOf(g), v:{cpu:V(g,'cpu'), mem:V(g,'mem'), io:V(g,'io')}, full:{cpu:25, mem:4096, io:50}, sq:true}));
+    cols.push({key:'__total', name:'Total', color:C.ink, v:{cpu:S.cpu, mem:used, io:totalIO()}, full:{cpu:100, mem:S.total, io:200}, sq:false, total:true});
+    const pl = 10, top = 36, bot = 54, n = cols.length, sw = (W-pl*2)/n, Hh = H-top-bot;
+    const segN = Math.max(14, Math.min(32, Math.floor(Hh/9))), sh = Hh/segN;
+    this.g = {pl, sw, cols};
+    cols.forEach((c,i) => {
+      const x0 = pl+i*sw+(c.total?6:0), inner = sw-(c.total?10:6), mw = (inner-6)/3;
+      ctx.globalAlpha = c.total ? 1 : dimFor(c.key);
+      box(x0, top-30, inner+1, Hh+38, 6); ctx.fillStyle = rgba(C.ink,.03); ctx.fill();
+      ['cpu','mem','io'].forEach((m,k) => {
+        const raw = c.v[m]/c.full[m], lvl = c.sq ? Math.sqrt(clamp(raw)) : clamp(raw), over = raw > 1;
+        const mx = x0+2+k*(mw+1), pk = this.peaks[c.key+m] || (this.peaks[c.key+m] = {v:0, hold:0});
+        if(lvl >= pk.v){ pk.v = lvl; pk.hold = 1.4; } else { pk.hold -= dt; if(pk.hold < 0) pk.v = Math.max(lvl, pk.v-dt*.35); }
+        const lit = lvl*segN;
+        for(let s = 0; s < segN; s++){ const y = top+Hh-(s+1)*sh, on = s < lit, f = on ? Math.min(1, lit-s) : 0;
+          ctx.fillStyle = on ? mixW(c.color, c.total ? 0 : s/segN*.4, .5+.5*f) : rgba(c.color,.08);
+          ctx.fillRect(mx, y+1, mw, Math.max(1, sh-2)); }
+        if(pk.v > .02){ ctx.fillStyle = mixW(c.color,.65); ctx.fillRect(mx, top+Hh-pk.v*Hh-1, mw, 2); }
+        ctx.fillStyle = over ? C.hot : rgba(C.ink,.1); ctx.beginPath(); ctx.arc(mx+mw/2, top-9, Math.max(1.5, Math.min(3, mw/3)), 0, 7); ctx.fill();
+        if(sw > 40){ ctx.fillStyle = C.muted; ctx.font = '9px "JetBrains Mono", Consolas, monospace'; ctx.textAlign = 'center'; ctx.fillText('CMD'[k], mx+mw/2, top-19); }
+      });
+      if(c.key === selected){ ctx.strokeStyle = C.hot; ctx.lineWidth = 1.5; ctx.setLineDash([4,4]); ctx.strokeRect(x0-1, top-31, inner+3, Hh+40); ctx.setLineDash([]); }
+      box(x0+1, H-bot+12, inner-1, 19, 4); ctx.fillStyle = '#363230'; ctx.fill();
+      ctx.fillStyle = c.color; ctx.fillRect(x0+1, H-bot+12, inner-1, 2);
+      ctx.fillStyle = C.ink; ctx.font = '600 11px "DM Sans", "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(fitText(c.name, inner-6), x0+inner/2, H-bot+26);
+      ctx.fillStyle = C.ink2; ctx.font = '10px "JetBrains Mono", Consolas, monospace';
+      ctx.fillText(fitText(fmtMB(c.v.mem), inner), x0+inner/2, H-bot+45);
+    });
+    ctx.globalAlpha = 1; const sx = pl+(n-1)*sw+1; ctx.strokeStyle = rgba(C.ink,.15); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(sx, top-28); ctx.lineTo(sx, H-10); ctx.stroke();
+  },
+  hit(x){ const g = this.g; if(!g) return null; const c = g.cols[Math.floor((x-g.pl)/g.sw)]; if(!c) return null; return c.total ? 'total' : c.g; }
+};
+
+/* ---------- view switching: #blob (default), #orb, #blox ---------- */
+const VIEWS = {blob:Lamp, orb:Orbit, blox:Desk};
+const OLD_VIEWS = {bl:'blob', tet:'blox'};   // links made before the rename still open the right view
+const VIEW_INFO = {
+  blob: {sub:"Each blob is an app with all of its processes added together. Click one to see what's inside it.",
+       aria:'Blob view of apps: size is memory, height is CPU, sparks are I/O',
+       key:[['Memory','Blob size. "Own only" matches Task Manager; "With shared" adds the app\'s fair share of memory it shares with others'],['CPU','Height. Guide lines at 0, 1, 5 and 25% of all cores'],['I/O','Sparks. Disk plus other reads and writes']]},
+  orb: {sub:'Your PC is the hub and each app is a node on the ring, as in session-viz. Click a node to see its processes.',
+       aria:'Orbit: apps as nodes around a hub, with pulses for CPU and I/O',
+       key:[['Memory','Node size. The hub shows how much memory is in use'],['CPU','Dots flying out, and the arc around each node (full at 25%)'],['I/O','Dashes riding back to the hub']]},
+  blox: {sub:'Every app gets a column of blocks. Peak hold keeps a spike visible after it passes. Click a strip to see its processes.',
+       aria:'Blox: LED meters for CPU, memory and I/O per app',
+       key:[['C · CPU','Full at 25% for an app, 100% on Total'],['M · Memory','Full at 4 GB for an app, all usable memory on Total'],['D · Disk & I/O','Full at 50 MB/s for an app, 200 MB/s on Total. App meters use a square-root scale so small values show. A lit cap means over full scale']]}
+};
+let view = 'blob';
+function setView(v){
+  v = OLD_VIEWS[v] || v;
+  if(!VIEWS[v]) v = 'blob';
+  view = v; hoverKey = null; tip.hidden = true;
+  document.querySelectorAll('.toggle button[data-view]').forEach(b => { const on = b.dataset.view === v; b.setAttribute('aria-pressed', on); b.setAttribute('aria-selected', on); });
+  const info = VIEW_INFO[v];
+  $('viewSub').textContent = info.sub; cv.setAttribute('aria-label', info.aria);
+  $('key').innerHTML = info.key.map(([dt,dd]) => `<div><dt>${esc(dt)}</dt><dd>${esc(dd)}</dd></div>`).join('');
+  if(location.hash.slice(1) !== v) history.replaceState(null, '', v === 'blob' && !location.hash ? location.pathname + location.search : '#'+v);
+}
+document.querySelectorAll('.toggle button[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+addEventListener('hashchange', () => setView(location.hash.slice(1)));
+
+/* ---------- hover and click, for whichever view is showing ---------- */
+const tip = $('tip');
+function hitAt(e){ const r = cv.getBoundingClientRect(); return VIEWS[view].hit(e.clientX-r.left, e.clientY-r.top); }
+cv.addEventListener('pointermove', e => { const h = hitAt(e);
+  hoverKey = h && h !== 'total' ? h.key : null; if(!h){ tip.hidden = true; return; }
+  if(h === 'total'){ const used = S.total-S.avail;
+    tip.innerHTML = `<div class="tt-h">This PC</div><div class="tt-r"><span>Memory in use</span><b>${fmtMB(used)} of ${fmtMB(S.total)}</b></div><div class="tt-r"><span>CPU</span><b>${fmtCpu(S.cpu)}</b></div><div class="tt-r"><span>I/O</span><b>${fmtIO(totalIO())}</b></div>`; }
+  else { const g = h;
+    tip.innerHTML = `<div class="tt-h"><span class="sw" style="--c:${colorOf(g)}"></span>${esc(label(g))}</div><div class="tt-d">${esc(g.exe)} · ${g.n} processes${g.oldest?` · open ${ago(g.oldest)}`:''}</div>`
+      + `<div class="tt-r"><span>Memory</span><b>${fmtMB(g.cur.mem)}</b></div><div class="tt-r"><span>CPU</span><b>${fmtCpu(g.cur.cpu)}</b></div><div class="tt-r"><span>I/O</span><b>${fmtIO(g.cur.io)}</b></div><div class="tt-d" style="margin:6px 0 0">Click for its processes</div>`; }
+  tip.hidden = false; const tr = tip.getBoundingClientRect(); let x = e.clientX+16, y = e.clientY+16;
+  if(x+tr.width > innerWidth-8) x = e.clientX-tr.width-16; if(y+tr.height > innerHeight-8) y = e.clientY-tr.height-16;
+  tip.style.left = Math.max(8,x)+'px'; tip.style.top = Math.max(8,y)+'px'; });
+cv.addEventListener('pointerleave', () => { hoverKey = null; tip.hidden = true; });
+cv.addEventListener('click', e => { const h = hitAt(e); if(h && h !== 'total'){ selected = h.key; renderDetail(); renderList(); $('dhead').scrollIntoView({block:'nearest', behavior: RM ? 'auto' : 'smooth'}); } });
+setView(location.hash.slice(1));
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(.05,(now-last)/1000); last = now; t += dt; ph = clamp((now-lastAt)/1000);
+  if(W){ ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.shadowBlur = 0; ctx.lineCap = 'butt'; ctx.textBaseline = 'alphabetic'; ctx.setLineDash([]); VIEWS[view].draw(dt); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+async function poll(){
+  try { const r = await fetch('/api/stats', {cache:'no-store'}); if(!r.ok) throw new Error(r.status); ingest(await r.json());
+    $('offline').hidden = true; $('live').classList.add('on'); }
+  catch(err){ $('offline').hidden = false; $('live').classList.remove('on'); $('liveText').textContent = 'Not connected'; }
+  setTimeout(poll, 1000);
+}
+poll();
+})();
+</script>
+</body>
+</html>

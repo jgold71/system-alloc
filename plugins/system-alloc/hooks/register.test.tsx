@@ -1,0 +1,75 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+// A made-up machine: three apps, one memory hog, busy CPU.
+const STATS = {
+  host: 'TEST-PC', admin: false, cores: 8, uptime: 5 * 86400, cpu: 72,
+  installed: 16384, total: 16000, avail: 3000, commit: 18000, kpaged: 900, knonpaged: 1600,
+  km: { pagedRes: 800, nonpaged: 1600, driverRes: 60, codeRes: 10, cacheRes: 500, modified: 100, hvRoot: 200 },
+  vms: [{ name: 'cowork-vm-test', mb: 4096, deposited: 14 }],
+  deep: { scanned: 3, skipped: 1 },
+  cpux: { interrupt: 2, dpc: 1 },
+  disk: { read: 40, write: 20, queue: 6, pagesIn: 25, pagesOut: 5, disks: [{ name: '0 C:', active: 64 }] },
+  procs: [
+    { pid: 4, ppid: 0, name: 'System', desc: null, mem: 1, ws: 2, commit: 1, shared: null, cpu: 3, io: 1, start: 1 },
+    { pid: 10, ppid: 4, name: 'claude.exe', desc: 'Claude', mem: 2600, ws: 3000, commit: 2700, shared: 300, cpu: 30, io: 4, start: 1000 },
+    { pid: 11, ppid: 10, name: 'claude.exe', desc: 'Claude', mem: 400, ws: 500, commit: 450, shared: 20, cpu: 5, io: 1, start: 2000 },
+    { pid: 20, ppid: 4, name: 'Cursor.exe', desc: 'Cursor', mem: 1200, ws: 1400, commit: 1300, shared: 80, cpu: 2, io: 0.5, start: 1500 },
+    { pid: 30, ppid: 4, name: 'MsMpEng.exe', desc: 'Antimalware Service Executable', mem: 300, ws: 350, commit: 320, shared: null, cpu: 25, io: 30, start: 500 },
+  ],
+}
+
+const PANE = {
+  plugin: 'system-alloc', component: 'Pane', requestId: 'system-alloc',
+  props: { title: 'System Allocation', isFocused: false, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+// The test's own `on` and a person's command run, typed loosely: only what the mod reads is filled in.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type TestOn = any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const run = (args: string): any => ({ command: 'system-alloc', args })
+
+const engine = (on: TestOn) => {
+  on('command.register', () => ({ value: { command: 'system-alloc' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(STATS) } }))
+}
+
+test('each view draws, with the memory, CPU and disk sections', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const view of ['blob', 'orb', 'blox']) {
+    await $.command.run(run(view))
+    // Three readings: the CPU and disk sections wait for a 6-second average over 50%.
+    await clock.advance(2000)
+    await clock.advance(2000)
+    await clock.advance(2000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Svg' })).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /Why is memory at 81%/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /Why is CPU at 72%/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /Why is the disk at 64%/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /page file/ }))?.text).toBeTruthy()
+    await ui.unmount()
+  }
+})
+
+test('the terminal gets the text breakdown', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(run(''))
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /Why is memory at/ }))?.text).toBeTruthy()
+  await ui.unmount()
+})
+
+test('an unknown view says which ones there are', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const { text } = await $.command.run(run('nope'))
+  expect(text).toContain('orb')
+})
