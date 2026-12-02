@@ -506,6 +506,10 @@ public static class LavaProbe
     private static volatile Deep deep;
     private static volatile List<KeyValuePair<string, uint>> targets = new List<KeyValuePair<string, uint>>();
     private static Thread deepThread;
+    // When the page or pane last asked for data. With nobody watching for a minute, the shared-memory
+    // scan waits, so an unwatched collector costs next to nothing.
+    private static long lastAsked;
+    private const long IDLE_AFTER_MS = 60000;
 
     private static void DeepLoop()
     {
@@ -514,6 +518,7 @@ public static class LavaProbe
         {
             var list = targets;
             if (list.Count == 0) { Thread.Sleep(500); continue; }
+            if ((long)GetTickCount64() - Interlocked.Read(ref lastAsked) > IDLE_AFTER_MS) { Thread.Sleep(1000); continue; }
             try
             {
                 var r = new Deep(); var sw = Stopwatch.StartNew();
@@ -754,6 +759,7 @@ public static class LavaProbe
         infoCache = nextInfo;
         targets = nextTargets;
         prevWall = now;
+        Interlocked.Exchange(ref lastAsked, (long)GetTickCount64());
         if (deepThread == null)
         {
             deepThread = new Thread(DeepLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "LavaDeepScan" };

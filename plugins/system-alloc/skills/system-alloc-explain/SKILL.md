@@ -96,6 +96,13 @@ Name these by what they are, not by their exe, and group each with its helpers:
 | `vmmemWSL`, `wsl*.exe` | WSL | Linux and Docker containers run in its VM (see `vms[]`). |
 | `Docker Desktop.exe`, `com.docker.*.exe`, `docker*.exe`, `vpnkit*` | Docker Desktop | Its containers' memory is in the WSL VM, not here. |
 
+## Keep it light
+
+If the person worries about what System Allocation itself costs: the window has **Low power** (still
+drawings, redrawn twice a second), the pane has **Calm** (`/system-alloc calm`). Both draw nothing
+while hidden or minimized, and the collector's background scan pauses when nothing has asked for data
+for a minute. `start.ps1 -Stop` stops the collector entirely.
+
 ## Turn findings into actions
 
 After explaining, rank what the person could do by what it frees, biggest first, each with how

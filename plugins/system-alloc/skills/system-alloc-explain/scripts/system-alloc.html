@@ -158,6 +158,7 @@ tr.sel{background:rgba(252,211,77,.08)}
         <div class="ctrls">
           <div class="toggle" role="tablist" aria-label="View"><button type="button" role="tab" data-view="blob" aria-pressed="true" aria-selected="true">Blob</button><button type="button" role="tab" data-view="orb" aria-pressed="false" aria-selected="false">Orbit</button><button type="button" role="tab" data-view="blox" aria-pressed="false" aria-selected="false">Blox</button></div>
           <div class="toggle" role="group" aria-label="How app memory is counted"><button type="button" data-fair="1" aria-pressed="true">With shared</button><button type="button" data-fair="0" aria-pressed="false">Own only</button></div>
+          <div class="toggle" role="group" aria-label="Animation"><button type="button" id="lowBtn" aria-pressed="false" title="Still drawings, redrawn twice a second, and data every 2 seconds: the lightest way to keep this open">Low power</button></div>
         </div></div>
       <div class="stage">
         <canvas id="lamp" role="img" aria-label="Blob view of apps: size is memory, height is CPU, sparks are I/O"></canvas>
@@ -196,7 +197,14 @@ tr.sel{background:rgba(252,211,77,.08)}
 <script>
 (() => {
 'use strict';
-const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* Its own cost. Normally the views animate at 30 frames a second. Low power (or the system's reduce-motion
+   setting) drops the wobble and sparks and redraws twice a second. Hidden or minimized, nothing is drawn and
+   the page asks for data every 15 seconds, only to keep the leak watch and the alert going. */
+const RM_SYS = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let LOW = localStorage.getItem('sa-low') === '1';
+let RM = RM_SYS || LOW;
+const FRAME_MS = () => LOW ? 500 : 1000/30;
+const POLL_MS = () => document.hidden ? 15000 : LOW ? 2000 : 1000;
 const PAL = ['#3987e5','#d95926','#199e70','#c98500','#d55181','#0ca30c','#9085e9'];
 const GRAY = '#8a8178';
 const C = {stage:'#242120', ink:'#f3e8da', ink2:'#cdbba6', muted:'#9d8d7b', hot:'#fcd34d'};
@@ -219,7 +227,7 @@ const mixB = (h,k,a=1) => { const [r,g,b]=rgb(h); return `rgba(${Math.round(r*(1
 
 /* ---------- state ---------- */
 let S = null, groups = new Map(), order = [], slots = new Map();
-let lastAt = 0, ph = 1, t = 0, lastSlots = 0, lastFinds = 0, lastList = 0;
+let lastAt = 0, ph = 1, t = 0, lastSlots = 0, lastFinds = 0, lastList = 0, lastDetail = 0;
 let selected = null, hoverKey = null, FAIR = true;
 const V = (g,m) => g.prev[m] + (g.cur[m]-g.prev[m])*ph;
 const colorOf = g => slots.has(g.key) ? PAL[slots.get(g.key)] : GRAY;
@@ -356,7 +364,9 @@ function ingest(s){
   if(!selected && order.length) selected = order[0].key;
   for(const g of groups.values()){ g.hot = g.cur.cpu > 3 ? (g.hot||0)+1 : 0; g.ioHot = g.cur.io > 2 ? (g.ioHot||0)+1 : 0; }
   track(now); checkAlert(now);
-  renderTotals(); renderBar(); renderDetail(); updateAlerts();
+  if(document.hidden){ lastFinds = 0; lastList = 0; lastDetail = 0; return; }   // nothing to draw for; catch up when shown
+  renderTotals(); renderBar(); updateAlerts();
+  if(now - lastDetail > (LOW ? 4000 : 2000)){ renderDetail(); lastDetail = now; }
   if(now - lastFinds > 5000){ renderFinds(); renderActions(); lastFinds = now; }
   if(now - lastList > 2000){ renderList(); lastList = now; }
 }
@@ -785,7 +795,8 @@ const Lamp = { draw(dt){
     b.a = lerp(b.a, live ? 1 : 0, 1-Math.exp(-dt*3)); if(!live && b.a < .02){ blobs.delete(g.key); continue; }
     b.r = clamp(scaleS*Math.sqrt(Math.max(1,V(g,'mem'))), 10, Math.min(W,H)*.22); }
   const bs = [...blobs.values()];
-  if(dt > 0){ const d = Math.min(dt,.05);
+  // The physics steps 0.05 s at a time, so a slow frame rate (low power) still moves at real speed
+  for(let rest = dt; rest > 1e-4; rest -= .05){ const d = Math.min(rest,.05);
     for(const b of bs){ const ty = yAt(V(b.g,'cpu')); b.vy += (ty-b.y)*3.2*d; b.vy *= 1-1.6*d; b.vx += Math.sin(t*.35+b.seed)*14*d; b.vx *= 1-1.2*d; }
     for(let i=0;i<bs.length;i++) for(let j=i+1;j<bs.length;j++){ const a=bs[i], c=bs[j], dx=c.x-a.x, dy=c.y-a.y, dd=Math.hypot(dx,dy)||.01, min=a.r+c.r+6;
       if(dd < min){ const o=(min-dd)/2, nx=dx/dd, ny=dy/dd; a.x-=nx*o*.6; a.y-=ny*o*.3; c.x+=nx*o*.6; c.y+=ny*o*.3; a.vx-=nx*o*2; c.vx+=nx*o*2; } }
@@ -995,19 +1006,32 @@ setView(location.hash.slice(1));
 /* ---------- loop ---------- */
 let last = performance.now();
 function frame(now){
-  const dt = Math.min(.05,(now-last)/1000); last = now; t += dt; ph = clamp((now-lastAt)/1000);
+  requestAnimationFrame(frame);
+  // At most 30 frames a second (2 in low power), however fast the screen refreshes
+  if(now - last < FRAME_MS() - 2) return;
+  const dt = Math.min(LOW ? .5 : .05,(now-last)/1000); last = now; t += dt; ph = clamp((now-lastAt)/1000);
   if(W){ ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.shadowBlur = 0; ctx.lineCap = 'butt'; ctx.textBaseline = 'alphabetic'; ctx.setLineDash([]); VIEWS[view].draw(dt); }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+let pollTimer = 0;
 async function poll(){
+  clearTimeout(pollTimer);
   try { const r = await fetch('/api/stats', {cache:'no-store'}); if(!r.ok) throw new Error(r.status); ingest(await r.json());
     $('offline').hidden = true; $('live').classList.add('on'); }
   catch(err){ $('offline').hidden = false; $('live').classList.remove('on'); $('liveText').textContent = 'Not connected'; }
-  setTimeout(poll, 1000);
+  pollTimer = setTimeout(poll, POLL_MS());
 }
 poll();
+// Shown again: fetch and draw right away instead of waiting out the slow hidden interval
+document.addEventListener('visibilitychange', () => { if(!document.hidden) poll(); });
+function renderLow(){ const b = $('lowBtn'); b.setAttribute('aria-pressed', LOW); b.textContent = LOW ? 'Low power on' : 'Low power'; }
+$('lowBtn').addEventListener('click', () => {
+  LOW = !LOW; RM = RM_SYS || LOW; localStorage.setItem('sa-low', LOW ? '1' : '0');
+  if(RM) parts.length = 0;
+  renderLow();
+});
+renderLow();
 })();
 </script>
 </body>

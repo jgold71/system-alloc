@@ -108,6 +108,23 @@ test('the terminal gets the text breakdown', async ($, on) => {
   await ui.unmount()
 })
 
+test('calm mode is still: no looping animation in the drawing', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run(run('blob'))
+  await clock.advance(2000)
+  const { text } = await $.command.run(run('calm'))
+  expect(text).toContain('calm')
+  await clock.advance(4000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const svg = (await ui.find({ type: 'Svg' })) as unknown as { props?: { source?: string } } | undefined
+  expect(svg).toBeTruthy()
+  expect(svg?.props?.source ?? '').not.toContain('repeatCount="indefinite"')
+  await ui.unmount()
+  expect((await $.command.run(run('animate'))).text).toContain('animates again')
+})
+
 test('an unknown view says which ones there are', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

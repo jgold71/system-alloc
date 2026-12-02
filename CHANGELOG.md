@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Lower cost.** The window animates at 30 frames a second instead of the screen's full rate (121 on
+  a 120 Hz screen), about 5 times less work, and has a **Low power** mode: still drawings twice a
+  second and data every 2 seconds, about 45 times less. Hidden or minimized, it draws nothing and
+  reads every 15 seconds. The pane stacks two animated drawings instead of four, draws nothing while
+  it's behind another tab or minimized (reading every 10 seconds), and has a **Calm** mode
+  (`/system-alloc calm`, or the Calm button) with no looping animation and a reading every 4 seconds.
+  The collector pauses its shared-memory scan when nothing has asked for data for a minute.
+
 - **Developer tools by name.** Android emulators (with the AVD and its guest RAM, read from the
   AVD's config), the Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each
   show as one app with their helpers. Emulator guest RAM is counted among the likely holders of

@@ -68,6 +68,7 @@ Open System Allocation beside the chat:
 |---|---|
 | `/system-alloc` or `/system-alloc blob` | Opens the pane on Blob |
 | `/system-alloc orb` / `blox` | Opens it on Orbit or Blox |
+| `/system-alloc calm` / `animate` | Still drawings updated every 4 seconds, or back to animated. The **Calm** button (m) does the same |
 | `/system-alloc window` | Opens the current view in its own window instead |
 | `/system-alloc close` | Closes the pane. The collector keeps running |
 
