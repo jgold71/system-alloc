@@ -19,8 +19,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 public static class LavaProbe
@@ -37,6 +39,7 @@ public static class LavaProbe
     private struct FMTV { [FieldOffset(0)] public uint CStatus; [FieldOffset(8)] public double Value; }
 
     [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int ret);
+    [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("psapi.dll")] private static extern bool GetPerformanceInfo(ref PERF_INFO p, uint cb);
@@ -61,6 +64,7 @@ public static class LavaProbe
     private static readonly Dictionary<string, string> descCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, long[]> prev = new Dictionary<string, long[]>();
     private static Dictionary<string, string> pathCache = new Dictionary<string, string>();
+    private static Dictionary<string, string> infoCache = new Dictionary<string, string>();
     private static long prevWall, prevIdle, prevKernel, prevUser;
     private static int bufLen = 1 << 20;
 
@@ -90,6 +94,241 @@ public static class LavaProbe
         if (string.IsNullOrEmpty(d)) d = null;
         descCache[path] = d;
         return d;
+    }
+
+    /* ---------- What a process is, from its command line ----------
+       Read once per process. Only short labels leave this method: a Chromium/Electron role
+       (window, graphics, network...), the script or package a Node/Python process runs, and for
+       Claude Code its version, model, session and project folder name. Never the command line itself. */
+    private static string CommandLine(uint pid)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            int len = 8192;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                IntPtr b = Marshal.AllocHGlobal(len);
+                try
+                {
+                    int ret;
+                    int st = NtQueryInformationProcess(h, 60, b, len, out ret);   // ProcessCommandLineInformation
+                    if (st == 0)
+                    {
+                        int l = (ushort)Marshal.ReadInt16(b, 0);
+                        IntPtr s = Marshal.ReadIntPtr(b, IntPtr.Size == 8 ? 8 : 4);
+                        return s == IntPtr.Zero || l == 0 ? null : Marshal.PtrToStringUni(s, l / 2);
+                    }
+                    if (st == unchecked((int)0xC0000004) || st == unchecked((int)0xC0000023) || st == unchecked((int)0x80000005)) { len = Math.Max(len * 2, ret + 64); continue; }
+                    return null;
+                }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+            return null;
+        }
+        catch { return null; }
+        finally { CloseHandle(h); }
+    }
+
+    // The value of --flag=value or --flag value, quotes removed. null if absent.
+    private static string Arg(string cmd, string flag)
+    {
+        int i = cmd.IndexOf(flag, StringComparison.Ordinal);
+        while (i >= 0)
+        {
+            int j = i + flag.Length;
+            bool start = i == 0 || cmd[i - 1] == ' ' || cmd[i - 1] == '"';
+            if (start && j < cmd.Length && (cmd[j] == '=' || cmd[j] == ' '))
+            {
+                j++;
+                while (j < cmd.Length && cmd[j] == ' ') j++;
+                bool q = j < cmd.Length && cmd[j] == '"';
+                if (q) j++;
+                int k = j;
+                while (k < cmd.Length && (q ? cmd[k] != '"' : cmd[k] != ' ')) k++;
+                string v = cmd.Substring(j, k - j);
+                return v.StartsWith("--") ? null : v;
+            }
+            i = cmd.IndexOf(flag, i + 1, StringComparison.Ordinal);
+        }
+        return null;
+    }
+
+    private static List<string> Tokens(string cmd)
+    {
+        var t = new List<string>();
+        var cur = new StringBuilder();
+        bool q = false, any = false;
+        foreach (char c in cmd)
+        {
+            if (c == '"') { q = !q; any = true; continue; }
+            if (c == ' ' && !q) { if (any) { t.Add(cur.ToString()); cur.Length = 0; any = false; } continue; }
+            cur.Append(c); any = true;
+        }
+        if (any) t.Add(cur.ToString());
+        return t;
+    }
+
+    private static readonly HashSet<string> Runtimes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "node.exe", "bun.exe", "deno.exe", "python.exe", "pythonw.exe", "python3.exe", "uv.exe", "uvx.exe", "npx.exe", "npm.exe", "pnpm.exe", "yarn.exe", "java.exe", "dotnet.exe" };
+    private static readonly HashSet<string> Generic = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "index.js", "index.mjs", "index.cjs", "cli.js", "cli.mjs", "main.js", "main.mjs", "server.js", "server.mjs", "run.js", "start.js", "__main__.py", "main.py", "server.py", "app.py" };
+    private static readonly HashSet<string> Plain = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "dist", "build", "lib", "bin", "src", "out", "cjs", "esm", "scripts" };
+
+    // What a runtime (node, python, ...) is running: a package name or the script's name, never its full path.
+    private static string Hint(string name, string cmd)
+    {
+        if (!Runtimes.Contains(name)) return null;
+        var t = Tokens(cmd);
+        bool java = name.Equals("java.exe", StringComparison.OrdinalIgnoreCase);
+        for (int i = 1; i < t.Count; i++)
+        {
+            string a = t[i];
+            if (a == "-m" || a == "-jar") { return i + 1 < t.Count ? Short(t[i + 1]) : null; }
+            if (ValueFlags.Contains(a)) { i++; continue; }
+            if (a.StartsWith("-") || a.StartsWith("@")  && java) continue;
+            if (a == "run" || a == "exec" || a == "x" || a == "dlx" || a == "tool") continue;
+            // A Java main class such as org.gradle.launcher.daemon.bootstrap.GradleDaemon: keep the class name
+            if (java && a.IndexOf('/') < 0 && a.IndexOf('\\') < 0 && a.IndexOf('.') > 0) { int d = a.LastIndexOf('.'); return a.Substring(d + 1); }
+            return Short(a);
+        }
+        return null;
+    }
+    // Options whose value is the next argument, so it isn't mistaken for the script
+    private static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.Ordinal)
+        { "-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-opens", "--add-exports", "-r", "--require", "--import", "--loader", "--experimental-loader", "-e", "--eval", "-c", "--with", "--from", "--python", "--project", "--directory" };
+    private static string Short(string a)
+    {
+        string s = a.Replace('\\', '/');
+        int nm = s.LastIndexOf("/node_modules/", StringComparison.OrdinalIgnoreCase);
+        if (nm >= 0)
+        {
+            var parts = s.Substring(nm + 14).Split('/');
+            s = parts[0].StartsWith("@") && parts.Length > 1 ? parts[0] + "/" + parts[1] : parts[0];
+        }
+        else
+        {
+            var parts = s.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return null;
+            int i = parts.Length - 1;
+            s = parts[i];
+            if (Generic.Contains(s))
+            {
+                int j = i - 1;
+                while (j >= 0 && Plain.Contains(parts[j])) j--;
+                if (j >= 0 && !parts[j].EndsWith(":")) s = parts[j] + "/" + s;
+            }
+        }
+        return s.Length > 60 ? s.Substring(0, 60) : s;
+    }
+
+    private static string Utility(string sub)
+    {
+        if (sub == null) return "helper";
+        if (sub.StartsWith("network.")) return "network";
+        if (sub.StartsWith("node.")) return "node service";
+        if (sub.StartsWith("audio.")) return "audio";
+        if (sub.StartsWith("video_capture.")) return "video capture";
+        if (sub.StartsWith("storage.")) return "storage";
+        if (sub.IndexOf("Decoder", StringComparison.OrdinalIgnoreCase) >= 0 || sub.StartsWith("media.")) return "media";
+        return "helper";
+    }
+
+    // The project folder of a Claude Code session, from the "cwd" in the start of its transcript.
+    private static readonly Dictionary<string, string> projCache = new Dictionary<string, string>();
+    private static readonly Dictionary<string, DateTime> projMiss = new Dictionary<string, DateTime>();
+    private static readonly Regex GuidRx =new Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static readonly Regex CwdRx = new Regex("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static string Project(string session)
+    {
+        if (session == null || !GuidRx.IsMatch(session)) return null;
+        string p;
+        if (projCache.TryGetValue(session, out p)) return p;
+        DateTime miss;
+        if (projMiss.TryGetValue(session, out miss) && (DateTime.UtcNow - miss).TotalSeconds < 30) return null;
+        try
+        {
+            string root = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrEmpty(root)) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            string projects = Path.Combine(root, "projects");
+            if (Directory.Exists(projects))
+                foreach (string d in Directory.GetDirectories(projects))
+                {
+                    string f = Path.Combine(d, session + ".jsonl");
+                    if (!File.Exists(f)) continue;
+                    string text;
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        var buf = new byte[262144];
+                        int n = fs.Read(buf, 0, buf.Length);
+                        text = Encoding.UTF8.GetString(buf, 0, n);
+                    }
+                    var m = CwdRx.Match(text);
+                    if (m.Success)
+                    {
+                        string cwd = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\/", "/").TrimEnd('\\', '/');
+                        p = Path.GetFileName(cwd);
+                        if (!string.IsNullOrEmpty(p)) { projCache[session] = p; return p; }
+                    }
+                }
+        }
+        catch { }
+        projMiss[session] = DateTime.UtcNow;
+        return null;
+    }
+
+    private static bool IsClaudeCode(string name, string path, string desc, string cmd)
+    {
+        if (cmd.IndexOf("@anthropic-ai/claude-code", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            cmd.IndexOf("@anthropic-ai\\claude-code", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (!name.Equals("claude.exe", StringComparison.OrdinalIgnoreCase) || cmd.IndexOf("--type=", StringComparison.Ordinal) >= 0) return false;
+        if (desc != null && desc.Equals("Claude Code", StringComparison.OrdinalIgnoreCase)) return true;
+        return path != null && (path.IndexOf("\\claude-code\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                path.IndexOf("\\.local\\bin\\", StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    // The extra JSON fields for one process ("" when there's nothing to say). `final` is false while a
+    // Claude Code session's project isn't known yet (its transcript may not exist yet), so it's asked again.
+    private static string Info(string name, string path, uint pid, out bool final)
+    {
+        final = true;
+        string cmd = CommandLine(pid);
+        if (cmd == null) return "";
+        var sb = new StringBuilder();
+        string type = Arg(cmd, "--type");
+        if (type != null)
+        {
+            string role = type == "renderer" ? (cmd.IndexOf("--extension-process", StringComparison.Ordinal) >= 0 ? "extension" : "renderer")
+                : type == "gpu-process" ? "gpu"
+                : type == "crashpad-handler" ? "crash reporter"
+                : type == "utility" ? Utility(Arg(cmd, "--utility-sub-type"))
+                : "helper";
+            sb.Append(",\"role\":").Append(Esc(role));
+        }
+        else if (IsClaudeCode(name, path, Describe(path), cmd))
+        {
+            string session = Arg(cmd, "--resume");
+            if (session == null) session = Arg(cmd, "--session-id");
+            if (session != null && !GuidRx.IsMatch(session)) session = null;
+            string ver = null;
+            if (path != null) { var m = Regex.Match(path, "\\\\claude-code\\\\([0-9][0-9.]*)\\\\", RegexOptions.IgnoreCase); if (m.Success) ver = m.Groups[1].Value; }
+            bool app = cmd.IndexOf("--input-format stream-json", StringComparison.Ordinal) >= 0 || cmd.IndexOf("--input-format=stream-json", StringComparison.Ordinal) >= 0;
+            string project = Project(session);
+            if (session != null && project == null) final = false;
+            sb.Append(",\"role\":\"claude code\",\"cc\":{\"from\":").Append(app ? "\"app\"" : "\"terminal\"")
+              .Append(",\"model\":").Append(Esc(Arg(cmd, "--model")))
+              .Append(",\"session\":").Append(Esc(session))
+              .Append(",\"project\":").Append(Esc(project))
+              .Append(",\"ver\":").Append(Esc(ver)).Append('}');
+        }
+        else
+        {
+            string hint = Hint(name, cmd);
+            if (hint != null) sb.Append(",\"hint\":").Append(Esc(hint));
+        }
+        return sb.ToString();
     }
 
     /* ---------- Windows memory counters (PDH) ---------- */
@@ -307,6 +546,7 @@ public static class LavaProbe
         // the same source Task Manager uses. Offsets are the x64 SYSTEM_PROCESS_INFORMATION layout.
         var next = new Dictionary<string, long[]>();
         var nextPath = new Dictionary<string, string>();
+        var nextInfo = new Dictionary<string, string>();
         var nextTargets = new List<KeyValuePair<string, uint>>();
         bool first = true;
         int len = bufLen;
@@ -368,6 +608,14 @@ public static class LavaProbe
                         }
                     }
                     nextPath[key] = path;
+                    string info;
+                    if (!infoCache.TryGetValue(key, out info))
+                    {
+                        bool final = true;
+                        info = pid == 4 ? "" : Info(name, path, (uint)pid, out final);
+                        if (final) nextInfo[key] = info;
+                    }
+                    else nextInfo[key] = info;
                     long startMs = created > 0 ? UnixMs(DateTime.FromFileTimeUtc(created)) : 0;
                     double[] dv = null;
                     if (dp != null) dp.ByKey.TryGetValue(key, out dv);
@@ -385,6 +633,7 @@ public static class LavaProbe
                       .Append(",\"cpu\":").Append(N(pcpu))
                       .Append(",\"io\":").Append(N(pio))
                       .Append(",\"start\":").Append(startMs)
+                      .Append(info)
                       .Append('}');
                 }
                 if (nextOff == 0) break;
@@ -395,6 +644,7 @@ public static class LavaProbe
         sb.Append("]}");
         prev = next;
         pathCache = nextPath;
+        infoCache = nextInfo;
         targets = nextTargets;
         prevWall = now;
         if (deepThread == null)

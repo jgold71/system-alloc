@@ -103,6 +103,17 @@ tr.sel{background:rgba(252,211,77,.08)}
 .dhead .big{font:600 20px var(--f-display)}
 .dhead span{font:12.5px var(--f-mono);color:var(--ink-2)}
 .note{color:var(--muted);font-size:12.5px;margin:0}
+.parts{display:flex;flex-direction:column;gap:6px;margin:2px 0 4px}
+.parts .pbar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--panel-2)}
+.parts .pbar div{height:100%;border-right:1px solid rgba(0,0,0,.35)}
+.parts ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 18px}
+.parts li{display:flex;align-items:baseline;gap:7px;font-size:12.5px;min-width:0}
+.parts li .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.parts li b{font:600 12px var(--f-mono)}
+.parts li small{font:11px var(--f-mono);color:var(--muted)}
+.parts li .sw{flex:0 0 auto}
+.pill.cc{background:rgba(217,119,87,.22);color:#f0b49c}
+.dt{color:var(--muted);font:11.5px var(--f-mono);margin-left:6px}
 #tip{position:fixed;pointer-events:none;z-index:30;background:rgba(22,19,17,.97);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;min-width:200px;max-width:300px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
 .tt-h{display:flex;gap:7px;align-items:center;font-weight:600;font-size:13.5px}
 .tt-d{color:var(--muted);font-size:12px;margin-bottom:4px}
@@ -151,6 +162,7 @@ tr.sel{background:rgba(252,211,77,.08)}
     <section class="panel">
       <div class="dhead" id="dhead"><span class="big">Pick an app</span></div>
       <p class="note" id="dnote">Click a blob, a bar segment or a row in the list.</p>
+      <div class="parts" id="dparts" hidden></div>
       <div class="tablewrap"><table><thead><tr><th>Process</th><th>PID</th><th>Own</th><th>Shared</th><th>CPU</th><th>I/O</th><th>Started</th><th>Started by</th></tr></thead><tbody id="dbody"></tbody></table></div>
     </section>
 
@@ -195,30 +207,85 @@ const colorOf = g => slots.has(g.key) ? PAL[slots.get(g.key)] : GRAY;
 const label = g => g.key === 'memory compression' ? 'Compressed memory'
   : (g.desc && g.desc.length <= 30 ? g.desc : g.exe.replace(/\.exe$/i,''));
 
+/* ---------- what each process is (the same rules as the pane's model.ts) ---------- */
+const ROLE_NAMES = {renderer:'window', extension:'extension', gpu:'graphics', network:'network', 'node service':'background service',
+  audio:'audio', 'video capture':'video capture', storage:'storage', media:'media', 'crash reporter':'crash reporter', helper:'helper', 'claude code':'Claude Code'};
+const isClaude = p => p.name.toLowerCase() === 'claude.exe' || p.role === 'claude code';
+function modelName(m){
+  if(!m) return '';
+  const big = /\[1m\]/i.test(m) ? ' (1M)' : '', id = m.replace(/\[1m\]/i,'').replace(/^claude-/,'');
+  const r = /^([a-z]+)-(\d+)(?:-(\d+))?/i.exec(id), cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+  return r ? `${cap(r[1])} ${r[2]}${r[3] !== undefined && r[3].length <= 2 ? '.'+r[3] : ''}${big}` : cap(id) + big;
+}
+function sessionName(cc, pid){
+  if(!cc) return `Claude Code (PID ${pid})`;
+  const where = cc.project || (cc.session ? `session ${cc.session.slice(0,8)}` : cc.from === 'terminal' ? 'in a terminal' : `PID ${pid}`);
+  const m = modelName(cc.model);
+  return `Claude Code · ${where}${m ? ` (${m})` : ''}`;
+}
+const PART_OF = {
+  window:['Windows','The interface: drawing pages, conversations and panes.'],
+  extension:['Extensions','Browser-style extensions.'],
+  graphics:['Graphics','Draws the screen. Busy during animations, scrolling, video, and panes that redraw.'],
+  'app core':['App core','Runs the app and coordinates the other processes.'],
+  'web view':['Web views','Embedded web pages the app shows.'],
+  console:['Consoles','Console windows for commands it runs.'],
+  'MCP server or extension':['MCP servers & extensions','Tools the app started for itself, such as MCP servers and desktop extensions.']
+};
+const HELPERS = new Set(['network','background service','audio','video capture','storage','media','crash reporter','helper']);
+/* What an app's memory is made of. Claude Code sessions each get their own slice, tools included. */
+function partsOf(g){
+  const parts = new Map(), sessions = new Map(g.procs.filter(m => m.role === 'Claude Code').map(m => [m.pid, m.detail]));
+  const add = (name, note, m) => { let p = parts.get(name); if(!p){ p = {name, note, mem:0, cpu:0, io:0, n:0, cc: name.startsWith('Claude Code')}; parts.set(name,p); } p.mem += m.mem; p.cpu += m.cpu; p.io += m.io; p.n++; };
+  for(const m of g.procs){
+    if(m.sess != null && sessions.has(m.sess)){ add(sessions.get(m.sess), 'A Claude Code session with the shells, MCP servers and commands it started.', m); continue; }
+    if(HELPERS.has(m.role)){ add('Helpers', 'Network, audio, background services and the crash reporter.', m); continue; }
+    const def = PART_OF[m.role];
+    if(def){ add(def[0], def[1], m); continue; }
+    add(m.role === 'tool' ? 'Tools' : 'Other processes', '', m);
+  }
+  return [...parts.values()].sort((a,b) => b.mem - a.mem);
+}
+
 function ingest(s){
   ph = clamp((performance.now()-lastAt)/1000);
   const byPid = new Map(); for(const p of s.procs) byPid.set(p.pid,p);
+  const up = q => { const qp = byPid.get(q.ppid); return qp && !(qp.start > q.start + 1000) ? qp : null; };
   const fresh = new Map();
   for(const p of s.procs){
     const ln = p.name.toLowerCase();
     const par = byPid.get(p.ppid);
     const orphan = !par || (par.start && p.start && par.start > p.start + 1000);
-    let o = p, role = '';
+    let o = p, role = p.role ? (ROLE_NAMES[p.role] || p.role) : '';
+    const detail = p.role === 'claude code' ? sessionName(p.cc, p.pid) : (p.hint || '');
+    let sess = p.role === 'claude code' ? p.pid : null;
     if(HOSTS.has(ln)){
       let q = orphan ? null : par, guard = 0;
-      while(q && HOSTS.has(q.name.toLowerCase()) && guard++ < 25){ const qp = byPid.get(q.ppid); q = qp && !(qp.start > q.start + 1000) ? qp : null; }
+      while(q && HOSTS.has(q.name.toLowerCase()) && guard++ < 25) q = up(q);
       if(q){ o = q; role = ln === 'msedgewebview2.exe' ? 'web view' : 'console'; }
     }
-    const key = o.name.toLowerCase().replace(/\.exe$/,'');
+    // Started by Claude: count it toward Claude, under the Claude Code session that started it
+    if(!isClaude(p) && !orphan){
+      let q = par, guard = 0;
+      while(q && guard++ < 30){ if(q.role === 'claude code' && sess == null) sess = q.pid; if(isClaude(q)) break; q = up(q); }
+      if(q && isClaude(q)){ o = q; if(role !== 'console' && role !== 'web view') role = sess != null ? 'tool' : 'MCP server or extension'; }
+      else sess = null;
+    }
+    const key = o.role === 'claude code' ? 'claude' : o.name.toLowerCase().replace(/\.exe$/,'');
     let g = fresh.get(key);
-    if(!g){ g = {key, exe:o.name, desc:null, best:-1, mem:0, own:0, sh:0, cpu:0, io:0, n:0, procs:[], oldest:0}; fresh.set(key,g); }
+    if(!g){ g = {key, exe: o.role === 'claude code' ? 'claude.exe' : o.name, desc:null, best:-1, mem:0, own:0, sh:0, cpu:0, io:0, n:0, procs:[], oldest:0}; fresh.set(key,g); }
     const own = p.name === 'Memory Compression' ? p.ws : p.mem;
     const scanned = p.shared != null, sh = scanned ? p.shared : 0;
     const mem = own + (FAIR ? sh : 0);
     g.mem += mem; g.own += own; g.sh += sh; g.cpu += p.cpu; g.io += p.io; g.n++;
     if(p.start && (!g.oldest || p.start < g.oldest)) g.oldest = p.start;
-    if(o === p && p.desc && own > g.best){ g.desc = p.desc; g.best = own; }
-    g.procs.push({pid:p.pid, name:p.name, mem, own, sh, scanned, cpu:p.cpu, io:p.io, start:p.start, role, orphan, parent: orphan ? null : par.name});
+    if(o === p && p.desc && !p.role && own > g.best){ g.desc = p.desc; g.best = own; }
+    g.procs.push({pid:p.pid, ppid:p.ppid, name:p.name, mem, own, sh, scanned, cpu:p.cpu, io:p.io, start:p.start, role, detail, sess, orphan, parent: orphan ? null : par.name});
+  }
+  // The process the others hang off (Chromium/Electron's browser process) is the app's core
+  for(const g of fresh.values()){
+    const typed = new Set(g.procs.filter(m => m.role && m.role !== 'Claude Code').map(m => m.ppid));
+    for(const m of g.procs) if(!m.role && m.name.toLowerCase() === g.exe.toLowerCase() && typed.has(m.pid)) m.role = 'app core';
   }
   for(const [k,g] of fresh){
     const cur = {mem:g.mem, cpu:g.cpu, io:g.io}, old = groups.get(k);
@@ -318,6 +385,8 @@ function renderFinds(){
   const s = S, inUse = s.total - s.avail, pct = Math.round(inUse/s.total*100), out = [];
   const top = order.slice(0,3);
   out.push(['info', `<b>${pct}% in use</b> is ${fmtMB(inUse)} of the ${fmtMB(s.total)} Windows can use. The biggest users are ${top.map(g=>`<b>${esc(label(g))}</b> (${fmtMB(g.cur.mem)}, ${g.n} processes)`).join(', ')}.`]);
+  const cl = groups.get('claude');
+  if(cl && !cl.gone && cl.cur.mem > 300) out.push(...claudeFinds(cl));
   const A = accounting();
   if(A){
     if(s.deep){ const all = s.deep.scanned + s.deep.skipped;
@@ -352,14 +421,44 @@ function renderFinds(){
   out.push(['info', `The other <b>${fmtMB(s.avail)}</b> is cache and free memory Windows hands back the moment an app asks, so it isn't counted as in use.`]);
   $('finds').innerHTML = out.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('');
 }
+/* Claude, part by part: the app's windows, graphics and helpers, and each Claude Code session with its tools */
+function claudeFinds(g){
+  const parts = partsOf(g), ss = parts.filter(p => p.cc), rest = parts.filter(p => !p.cc && p.mem >= 5), out = [];
+  let h = `<b>${esc(label(g))}</b> is using <b>${fmtMB(g.cur.mem)}</b> across ${g.n} processes`;
+  if(rest.length) h += ': ' + rest.map(p => `${esc(p.name.toLowerCase())} ${fmtMB(p.mem)}`).join(', ');
+  h += '.';
+  if(ss.length){
+    const total = ss.reduce((a,p)=>a+p.mem,0);
+    h += ` ${ss.length === 1 ? 'One Claude Code session uses' : `${ss.length} Claude Code sessions use`} <b>${fmtMB(total)}</b>: `
+      + ss.map(p => `<b>${esc(p.name.replace(/^Claude Code · /,''))}</b> ${fmtMB(p.mem)}${p.n > 1 ? ` (with ${p.n-1} tool process${p.n===2?'':'es'})` : ''}`).join('; ') + '.';
+  }
+  h += ` Click <b>${esc(label(g))}</b> for its parts.`;
+  out.push(['info', h]);
+  if(ss.length >= 3){
+    const idle = ss.filter(p => p.cpu < .5);
+    out.push(['fix', `<b>${ss.length} Claude Code sessions</b> are running, using ${fmtMB(ss.reduce((a,p)=>a+p.mem,0))}. Each open session keeps its process and its tools in memory${idle.length ? `, and ${idle.length} of them ${idle.length===1?'is':'are'} idle right now` : ''}. Archiving sessions you're done with gives that back.`]);
+  }
+  const tools = ss.reduce((a,p)=>a+Math.max(0,p.n-1),0);
+  if(tools >= 8) out.push(['fix', `Claude Code sessions have <b>${tools} tool processes</b> still running (shells, MCP servers, dev servers or watchers). Long-running ones keep their memory until the session ends.`]);
+  return out;
+}
 function renderDetail(){
   const g = groups.get(selected); if(!g){ return; }
   $('dhead').innerHTML = `<span class="sw" style="--c:${colorOf(g)}"></span><span class="big">${esc(label(g))}</span><span>${esc(g.exe)}</span><span>${g.n} processes · ${fmtMB(g.own)} own + ${fmtMB(g.sh)} shared · ${fmtCpu(g.cur.cpu)} CPU · ${fmtIO(g.cur.io)}</span>`;
   const wv = g.procs.filter(p=>p.role==='web view').length;
   $('dnote').textContent = (g.oldest ? `Oldest process started ${fmtDate(g.oldest)} (${ago(g.oldest)} ago). ` : '') + (wv ? `Includes ${wv} web-view helpers it owns.` : '');
+  // What it's made of: windows, graphics, each Claude Code session with its tools...
+  const parts = partsOf(g), dp = $('dparts');
+  if(parts.length >= 2 && g.mem > 0){
+    const sum = parts.reduce((a,p)=>a+p.mem,0) || 1, base = colorOf(g);
+    const col = (p,i) => p.cc ? '#d97757' : mixW(base, Math.min(.75, i*.16));
+    dp.hidden = false;
+    dp.innerHTML = `<div class="pbar">${parts.map((p,i) => `<div style="flex:0 0 ${(p.mem/sum*100).toFixed(2)}%;background:${col(p,i)}" title="${esc(p.name)}: ${fmtMB(p.mem)}"></div>`).join('')}</div>`
+      + `<ul>${parts.map((p,i) => `<li title="${esc(p.note)}"><span class="sw" style="--c:${col(p,i)}"></span><span class="nm" title="${esc(p.name)}">${esc(p.name)}</span><b>${fmtMB(p.mem)}</b><small>${p.n} proc${p.n===1?'':'s'} · ${fmtCpu(p.cpu)}</small></li>`).join('')}</ul>`;
+  } else { dp.hidden = true; dp.innerHTML = ''; }
   const rows = g.procs.slice().sort((a,b)=>b.mem-a.mem);
   const shown = rows.slice(0,60);
-  $('dbody').innerHTML = shown.map(p => `<tr><td class="nm">${esc(p.name)}${p.role?`<span class="pill">${p.role}</span>`:''}${p.orphan&&LEFTOVER.has(p.name.toLowerCase())?'<span class="pill or">leftover</span>':''}</td><td>${p.pid}</td><td>${fmtMB(p.own)}</td><td>${p.scanned ? fmtMB(p.sh) : '<span style="color:var(--muted)">–</span>'}</td><td>${fmtCpu(p.cpu)}</td><td>${fmtIO(p.io)}</td><td>${fmtDate(p.start)}</td><td class="nm">${p.parent?esc(p.parent):'<span style="color:var(--muted)">closed</span>'}</td></tr>`).join('')
+  $('dbody').innerHTML = shown.map(p => `<tr><td class="nm">${esc(p.name)}${p.role?`<span class="pill${p.role==='Claude Code'||p.sess!=null?' cc':''}">${esc(p.role)}</span>`:''}${p.detail && p.role !== 'Claude Code' ? `<span class="dt">${esc(p.detail)}</span>` : p.role === 'Claude Code' ? `<span class="dt">${esc(p.detail.replace(/^Claude Code · /,''))}</span>` : ''}${p.orphan&&LEFTOVER.has(p.name.toLowerCase())?'<span class="pill or">leftover</span>':''}</td><td>${p.pid}</td><td>${fmtMB(p.own)}</td><td>${p.scanned ? fmtMB(p.sh) : '<span style="color:var(--muted)">–</span>'}</td><td>${fmtCpu(p.cpu)}</td><td>${fmtIO(p.io)}</td><td>${fmtDate(p.start)}</td><td class="nm">${p.parent?esc(p.parent):'<span style="color:var(--muted)">closed</span>'}</td></tr>`).join('')
     + (rows.length > 60 ? `<tr><td class="nm" colspan="7">and ${rows.length-60} more</td></tr>` : '');
 }
 function renderList(){
@@ -425,6 +524,13 @@ function panelHtml(kind, title, sub, body, finds){
     + `<ul class="finds">${finds.map(([k,h]) => `<li><span class="tag ${k}">${k==='why'?'WHY':k==='fix'?'TIDY':'INFO'}</span><span>${h}</span></li>`).join('')}</ul></section>`;
 }
 function busiest(g, m){ return g.procs.slice().sort((a,b)=>b[m]-a[m])[0]; }
+/* Which part of an app is busy, in a sentence */
+function busiestPart(g){
+  const parts = partsOf(g).sort((a,b) => b.cpu - a.cpu), p = parts[0];
+  if(!p || parts.length < 2 || p.cpu < .5) return '';
+  const what = p.cc ? 'it is working on a task: streaming replies, running tools and commands' : p.note ? p.note.charAt(0).toLowerCase() + p.note.slice(1).replace(/\.$/,'') : '';
+  return ` Most of it is <b>${esc(p.cc ? p.name : p.name.toLowerCase())}</b> (${fmtCpu(p.cpu)})${what ? `: ${esc(what)}` : ''}.`;
+}
 function cpuPanel(){
   const s = S, byCpu = [...order].sort((a,b)=>b.cur.cpu-a.cur.cpu);
   const top = byCpu.slice(0,7).filter(g => g.cur.cpu >= .3), rest = byCpu.slice(top.length);
@@ -438,10 +544,10 @@ function cpuPanel(){
   const out = [], top3 = byCpu.slice(0,3).filter(g => g.cur.cpu >= 1);
   out.push(['info', `<b>${Math.round(s.cpu)}% of ${s.cores} cores</b> are busy.` + (top3.length ? ` The biggest users are ${top3.map(g=>`<b>${esc(label(g))}</b> (${fmtCpu(g.cur.cpu)})`).join(', ')}.` : '')]);
   for(const g of byCpu.slice(0,4)){ if(g.cur.cpu < Math.max(4, s.cpu*.08)) continue;
-    const p = busiest(g,'cpu'), why = explain(g);
+    const p = busiest(g,'cpu'), part = busiestPart(g), why = part ? '' : explain(g);
     out.push(['why', `<b>${esc(label(g))}</b> is using <b>${fmtCpu(g.cur.cpu)}</b>`
-      + (g.n > 1 && p ? ` across ${g.n} processes. The busiest is ${esc(p.name)} (PID ${p.pid}, ${fmtCpu(p.cpu)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
-      + (g.hot >= 10 ? ` It has been busy for ${fmtDur(g.hot)}.` : ' It just got busy.') + (why ? ' '+why : '')]); }
+      + (g.n > 1 && p ? ` across ${g.n} processes. The busiest is ${esc(p.name)} (PID ${p.pid}${p.role ? `, ${esc(p.role)}` : ''}${p.detail && p.role !== 'Claude Code' ? `: ${esc(p.detail)}` : ''}, ${fmtCpu(p.cpu)}${p.parent?`, started by ${esc(p.parent)}`:''}).` : '.')
+      + part + (g.hot >= 10 ? ` It has been busy for ${fmtDur(g.hot)}.` : ' It just got busy.') + (why ? ' '+why : '')]); }
   if(other > 8) out.push(['why', `<b>${fmtCpu(other)}</b> isn't charged to any app still running. It's usually short-lived processes that start and finish between readings, such as git commands, scripts and build steps, or Windows itself.`]);
   if(intr > 8) out.push(['why', `Interrupts and driver work take <b>${fmtCpu(intr)}</b>. No app is charged for that time. Network, VPN, storage and USB drivers are the usual sources.`]);
   const mc = groups.get('memory compression');

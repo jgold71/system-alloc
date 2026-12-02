@@ -71,6 +71,34 @@ Read the live data with `Invoke-RestMethod http://localhost:8765/api/stats` (Pow
   `start` (ms since 1970, UTC). For `Memory Compression`, use `ws` instead of `mem`.
 - Group processes by `name` to get apps. `msedgewebview2.exe` and `conhost.exe` belong to the app
   that started them (follow `ppid`).
+- `role` (when present) says what a Chromium/Electron process does: `renderer` (a window's content),
+  `gpu` (graphics), `network`, `node service`, `audio`, `video capture`, `storage`, `crash reporter`,
+  `extension` or `helper`. The process of that app with no `role` that the others hang off is its core.
+  `role: "claude code"` marks a Claude Code session, with `cc`: `from` (`app` or `terminal`),
+  `model`, `session` (its id), `project` (the folder it works in) and `ver`.
+- `hint` (when present) is the package or script a runtime runs (node, python, java...), such as an
+  MCP server's package name. Use it to say what a node or python process is.
+
+## Break down Claude
+
+When the user asks what Claude (or Claude Code) is doing or why it uses so much, or Claude is in the
+top apps, break the `claude.exe` processes down instead of giving one total:
+
+- **Windows** (`renderer`): the interface, one per window or pane. Usually the biggest part.
+- **Graphics** (`gpu`): draws the screen. High CPU here means animations or a pane that redraws.
+- **App core**: the `claude.exe` with no `role` that the others hang off.
+- **Helpers**: `network`, `node service` (the app's background services that run sessions and
+  connectors), `audio`, `video capture`, `crash reporter`.
+- **Each Claude Code session** (`role: "claude code"`): name it by `cc.project` and `cc.model`, and
+  add every process it started (follow `ppid` down from it: shells, `node` MCP servers, dev servers,
+  builds). That's what the session really costs.
+- **MCP servers and extensions**: other processes the desktop app started (under its `node service`
+  processes), outside any session.
+
+Say what would free what: archiving a session ends its process and its tools; closing a window or
+pane frees its renderer; the app core and helpers stay while Claude is open. Three or more sessions,
+or sessions that are idle (`cpu` near 0), are worth pointing out. The window and the pane show the
+same breakdown: click Claude in the window for "what it's made of".
 - `km`: Windows' own resident memory: `pagedRes` + `nonpaged` (kernel pools), `driverRes` +
   `codeRes` + `cacheRes` (drivers, system code, file cache), `modified` (waiting to be written),
   `hvRoot` (hypervisor).

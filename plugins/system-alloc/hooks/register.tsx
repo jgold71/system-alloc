@@ -5,7 +5,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import type { BarSeg, Frame, Layer, Prefs, Section, View } from '../types'
-import { GRAY, PALETTE, cpuSection, diskActive, diskSection, fmtCpu, fmtIO, fmtMB, groupApps, inUse, label, memorySection, totalIO } from './lib/model'
+import { GRAY, PALETTE, cpuSection, diskActive, diskSection, fmtIO, groupApps, inUse, label, memorySection, tipOf, totalIO } from './lib/model'
 import type { Group, Stats } from './lib/model'
 import { desk, lava, orbit } from './lib/scenes'
 import type { Item, Prev } from './lib/scenes'
@@ -105,7 +105,7 @@ async function build($: Host, s: Stats): Promise<void> {
   assignSeats(top, n)
   const items: Item[] = top.map(g => ({
     key: g.key, name: label(g), color: colorOf(g), seat: seats.get(g.key) ?? 0, mem: g.mem, cpu: g.cpu, io: g.io, n: g.n,
-    tip: `${label(g)} (${g.exe}): ${fmtMB(g.mem)} memory, ${fmtCpu(g.cpu)} CPU, ${fmtIO(g.io)} I/O, ${g.n} processes`,
+    tip: tipOf(g),
   }))
   const used = inUse(s)
   const totals = { cpu: s.cpu, memPct: (used / s.total) * 100, used, total: s.total, io: totalIO(s) }

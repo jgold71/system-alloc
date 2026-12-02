@@ -2,10 +2,17 @@
 // The same rules as the System Allocation page (system-alloc.html), written for the pane.
 import type { BarSeg, Line, Section } from '../../types'
 
+/** A Claude Code session, from its command line: who started it, its model, session id and project folder name. */
+export type CC = { from: 'app' | 'terminal'; model: string | null; session: string | null; project: string | null; ver: string | null }
 export type Proc = {
   pid: number; ppid: number; name: string; desc: string | null
   mem: number; ws: number; commit: number; shared: number | null
   cpu: number; io: number; start: number
+  /** Chromium/Electron process type (renderer, gpu, network...) or 'claude code'. */
+  role?: string
+  /** The package or script a runtime (node, python, java...) is running. */
+  hint?: string
+  cc?: CC
 }
 export type Stats = {
   host: string; admin: boolean; cores: number; uptime: number; cpu: number
@@ -18,7 +25,8 @@ export type Stats = {
   disk?: { read: number | null; write: number | null; queue: number | null; pagesIn: number | null; pagesOut: number | null; disks: { name: string; active: number }[] }
   procs: Proc[]
 }
-export type Member = { pid: number; name: string; own: number; sh: number; cpu: number; io: number; start: number; role: string; orphan: boolean; parent: string | null }
+/** role is a plain-English label ('window', 'graphics', 'Claude Code', 'tool'...); detail names the session, package or script; sess is the PID of the Claude Code session a process belongs to. */
+export type Member = { pid: number; name: string; own: number; sh: number; cpu: number; io: number; start: number; role: string; detail: string; sess: number | null; orphan: boolean; parent: string | null }
 export type Group = { key: string; exe: string; desc: string | null; mem: number; own: number; sh: number; cpu: number; io: number; n: number; oldest: number; procs: Member[] }
 
 export const PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9']
@@ -34,36 +42,154 @@ const fmtDate = (ms: number): string => new Date(ms).toLocaleString(undefined, {
 export const label = (g: Group): string =>
   g.key === 'memory compression' ? 'Compressed memory' : g.desc !== null && g.desc.length <= 30 ? g.desc : g.exe.replace(/\.exe$/i, '')
 
-/** Every process, rolled up into apps; web views and console hosts count toward the app that opened them. */
+/** The collector's process types, in plain English. */
+const ROLE_NAMES: Record<string, string> = {
+  renderer: 'window', extension: 'extension', gpu: 'graphics', network: 'network', 'node service': 'background service',
+  audio: 'audio', 'video capture': 'video capture', storage: 'storage', media: 'media', 'crash reporter': 'crash reporter',
+  helper: 'helper', 'claude code': 'Claude Code',
+}
+const isClaude = (p: Proc): boolean => p.name.toLowerCase() === 'claude.exe' || p.role === 'claude code'
+
+/** "Opus 5.5" from "claude-opus-5-5", "Sonnet (1M)" from "sonnet[1m]". */
+export function modelName(m: string | null): string {
+  if (m === null || m === '') return ''
+  const big = /\[1m\]/i.test(m) ? ' (1M)' : ''
+  const id = m.replace(/\[1m\]/i, '').replace(/^claude-/, '')
+  const r = /^([a-z]+)-(\d+)(?:-(\d+))?/i.exec(id)
+  const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1)
+  if (r !== null) return `${cap(r[1]!)} ${r[2]}${r[3] !== undefined && r[3].length <= 2 ? `.${r[3]}` : ''}${big}`
+  return cap(id) + big
+}
+/** "Claude Code · my-project (Opus 5.5)" */
+export function sessionName(cc: CC | undefined, pid: number): string {
+  if (cc === undefined) return `Claude Code (PID ${pid})`
+  const where = cc.project ?? (cc.session !== null ? `session ${cc.session.slice(0, 8)}` : cc.from === 'terminal' ? 'in a terminal' : `PID ${pid}`)
+  const m = modelName(cc.model)
+  return `Claude Code · ${where}${m !== '' ? ` (${m})` : ''}`
+}
+
+/** Every process, rolled up into apps; web views and console hosts count toward the app that opened them,
+ *  and anything Claude or a Claude Code session started (shells, MCP servers, builds) counts toward Claude. */
 export function groupApps(s: Stats, fair: boolean): Group[] {
   const byPid = new Map(s.procs.map(p => [p.pid, p]))
+  const up = (q: Proc): Proc | undefined => { const qp = byPid.get(q.ppid); return qp !== undefined && !(qp.start > q.start + 1000) ? qp : undefined }
   const out = new Map<string, Group & { best: number }>()
   for (const p of s.procs) {
     const ln = p.name.toLowerCase()
     const par = byPid.get(p.ppid)
     const orphan = par === undefined || (par.start > 0 && p.start > 0 && par.start > p.start + 1000)
     let o = p
-    let role = ''
+    let role = p.role !== undefined ? ROLE_NAMES[p.role] ?? p.role : ''
+    let detail = p.cc !== undefined || p.role === 'claude code' ? sessionName(p.cc, p.pid) : p.hint ?? ''
+    let sess: number | null = p.role === 'claude code' ? p.pid : null
     if (HOSTS.has(ln) && !orphan) {
       let q: Proc | undefined = par
       let guard = 0
-      while (q !== undefined && HOSTS.has(q.name.toLowerCase()) && guard++ < 25) {
-        const qp: Proc | undefined = byPid.get(q.ppid)
-        q = qp !== undefined && !(qp.start > q.start + 1000) ? qp : undefined
-      }
+      while (q !== undefined && HOSTS.has(q.name.toLowerCase()) && guard++ < 25) q = up(q)
       if (q !== undefined) { o = q; role = ln === 'msedgewebview2.exe' ? 'web view' : 'console' }
     }
-    const key = o.name.toLowerCase().replace(/\.exe$/, '')
+    // Started by Claude: find the nearest Claude process above, and the Claude Code session on the way.
+    if (!isClaude(p) && !orphan) {
+      let q: Proc | undefined = par
+      let guard = 0
+      while (q !== undefined && guard++ < 30) {
+        if (q.role === 'claude code' && sess === null) sess = q.pid
+        if (isClaude(q)) break
+        q = up(q)
+      }
+      if (q !== undefined && isClaude(q)) {
+        o = q
+        if (role !== 'console' && role !== 'web view') role = sess !== null ? 'tool' : 'MCP server or extension'
+      } else sess = null
+    }
+    const key = o.role === 'claude code' ? 'claude' : o.name.toLowerCase().replace(/\.exe$/, '')
     let g = out.get(key)
-    if (g === undefined) { g = { key, exe: o.name, desc: null, best: -1, mem: 0, own: 0, sh: 0, cpu: 0, io: 0, n: 0, procs: [], oldest: 0 }; out.set(key, g) }
+    if (g === undefined) { g = { key, exe: o.role === 'claude code' ? 'claude.exe' : o.name, desc: null, best: -1, mem: 0, own: 0, sh: 0, cpu: 0, io: 0, n: 0, procs: [], oldest: 0 }; out.set(key, g) }
     const own = p.name === 'Memory Compression' ? p.ws : p.mem
     const sh = p.shared ?? 0
     g.own += own; g.sh += sh; g.mem += own + (fair ? sh : 0); g.cpu += p.cpu; g.io += p.io; g.n++
     if (p.start > 0 && (g.oldest === 0 || p.start < g.oldest)) g.oldest = p.start
-    if (o === p && p.desc !== null && own > g.best) { g.desc = p.desc; g.best = own }
-    g.procs.push({ pid: p.pid, name: p.name, own, sh, cpu: p.cpu, io: p.io, start: p.start, role, orphan, parent: orphan || par === undefined ? null : par.name })
+    if (o === p && p.desc !== null && p.role === undefined && own > g.best) { g.desc = p.desc; g.best = own }
+    g.procs.push({ pid: p.pid, name: p.name, own, sh, cpu: p.cpu, io: p.io, start: p.start, role, detail, sess, orphan, parent: orphan || par === undefined ? null : par.name })
+  }
+  // The process the others hang off (Chromium/Electron's browser process) is the app's core.
+  for (const g of out.values()) {
+    const typed = new Set(g.procs.filter(m => m.role !== '' && m.role !== 'Claude Code').map(m => byPid.get(m.pid)?.ppid))
+    for (const m of g.procs) if (m.role === '' && m.name.toLowerCase() === g.exe.toLowerCase() && typed.has(m.pid)) m.role = 'app core'
   }
   return [...out.values()].sort((a, b) => b.mem - a.mem)
+}
+
+/** One slice of an app: its windows, graphics, each Claude Code session with its tools, and so on. */
+export type Part = { name: string; mem: number; cpu: number; io: number; n: number; note: string }
+const PART_OF: Record<string, [string, string]> = {
+  window: ['Windows', 'The interface: drawing pages, conversations and panes.'],
+  extension: ['Extensions', 'Browser-style extensions.'],
+  graphics: ['Graphics', 'Draws the screen. Busy during animations, scrolling, video, and panes that redraw.'],
+  'app core': ['App core', 'Runs the app and coordinates the other processes.'],
+  'web view': ['Web views', 'Embedded web pages the app shows.'],
+  console: ['Consoles', 'Console windows for commands it runs.'],
+  'MCP server or extension': ['MCP servers & extensions', 'Tools the app started for itself, such as MCP servers and desktop extensions.'],
+}
+const HELPERS = new Set(['network', 'background service', 'audio', 'video capture', 'storage', 'media', 'crash reporter', 'helper'])
+
+/** What an app's memory is made of. Claude Code sessions each get their own slice, tools included. */
+export function partsOf(g: Group, fair: boolean): Part[] {
+  const parts = new Map<string, Part>()
+  const add = (name: string, note: string, m: Member): void => {
+    let p = parts.get(name)
+    if (p === undefined) { p = { name, mem: 0, cpu: 0, io: 0, n: 0, note }; parts.set(name, p) }
+    p.mem += m.own + (fair ? m.sh : 0); p.cpu += m.cpu; p.io += m.io; p.n++
+  }
+  const sessions = new Map(g.procs.filter(m => m.role === 'Claude Code').map(m => [m.pid, m.detail]))
+  for (const m of g.procs) {
+    if (m.sess !== null && sessions.has(m.sess)) { add(sessions.get(m.sess)!, 'A Claude Code session with the shells, MCP servers and commands it started.', m); continue }
+    if (HELPERS.has(m.role)) { add('Helpers', 'Network, audio, background services and the crash reporter.', m); continue }
+    const def = PART_OF[m.role]
+    if (def !== undefined) { add(def[0], def[1], m); continue }
+    add(m.role === 'tool' ? 'Tools' : 'Other processes', '', m)
+  }
+  return [...parts.values()].sort((a, b) => b.mem - a.mem)
+}
+const sessionParts = (parts: Part[]): Part[] => parts.filter(p => p.name.startsWith('Claude Code'))
+
+/** "Claude is using 1.2 GB across 15 processes: windows 532 MB, ... 2 Claude Code sessions: ..." */
+export function claudeLines(g: Group, fair = true): Line[] {
+  const parts = partsOf(g, fair)
+  const ss = sessionParts(parts)
+  const rest = parts.filter(p => !ss.includes(p) && p.mem >= 5)
+  const lines: Line[] = []
+  let t = `${label(g)} is using ${fmtMB(g.mem)} across ${g.n} processes`
+  if (rest.length > 0) t += `: ${rest.map(p => `${p.name.toLowerCase()} ${fmtMB(p.mem)}`).join(', ')}`
+  t += '.'
+  if (ss.length > 0) {
+    const total = ss.reduce((a, p) => a + p.mem, 0)
+    t += ` ${ss.length === 1 ? 'One Claude Code session' : `${ss.length} Claude Code sessions`} use${ss.length === 1 ? 's' : ''} ${fmtMB(total)}: ${ss.map(p => `${p.name.replace(/^Claude Code · /, '')} ${fmtMB(p.mem)}${p.n > 1 ? ` (with ${p.n - 1} tool process${p.n === 2 ? '' : 'es'})` : ''}`).join('; ')}.`
+  }
+  lines.push({ tag: 'INFO', text: t })
+  if (ss.length >= 3) {
+    const idle = ss.filter(p => p.cpu < 0.5)
+    lines.push({ tag: 'TIDY', text: `${ss.length} Claude Code sessions are running, using ${fmtMB(ss.reduce((a, p) => a + p.mem, 0))}. Each open session keeps its process and its tools in memory${idle.length > 0 ? `, and ${idle.length} of them ${idle.length === 1 ? 'is' : 'are'} idle right now` : ''}. Archiving sessions you're done with gives that back.` })
+  }
+  const tools = ss.reduce((a, p) => a + Math.max(0, p.n - 1), 0)
+  if (tools >= 8) lines.push({ tag: 'TIDY', text: `Claude Code sessions have ${tools} tool processes still running (shells, MCP servers, dev servers or watchers). Long-running ones keep their memory until the session ends.` })
+  return lines
+}
+
+/** Which part of an app is busy, in a sentence: "mostly graphics (6.4%), which draws the screen..." */
+function busiestPart(g: Group): string {
+  const parts = partsOf(g, true).slice().sort((a, b) => b.cpu - a.cpu)
+  const p = parts[0]
+  if (p === undefined || parts.length < 2 || p.cpu < 0.5) return ''
+  const what = p.name.startsWith('Claude Code') ? 'which is working on a task: streaming replies, running tools and commands' : p.note !== '' ? p.note.charAt(0).toLowerCase() + p.note.slice(1).replace(/\.$/, '') : ''
+  return ` Most of it is ${p.name.startsWith('Claude Code') ? p.name : p.name.toLowerCase()} (${fmtCpu(p.cpu)})${what !== '' ? `: ${what}` : ''}.`
+}
+
+/** A hover tip for an app, with what it's made of when that's known. */
+export function tipOf(g: Group): string {
+  const base = `${label(g)} (${g.exe}): ${fmtMB(g.mem)} memory, ${fmtCpu(g.cpu)} CPU, ${fmtIO(g.io)} I/O, ${g.n} processes`
+  const parts = partsOf(g, true).filter(p => p.mem >= 5)
+  return parts.length < 2 ? base : `${base}. ${parts.map(p => `${p.name} ${fmtMB(p.mem)}`).join(' · ')}`
 }
 
 export const inUse = (s: Stats): number => s.total - s.avail
@@ -128,6 +254,8 @@ export function memorySection(s: Stats, groups: Group[], colorOf: (g: Group) => 
   const sum = parts.reduce((a, p) => a + p[1], 0)
   const lines: Line[] = []
   lines.push({ tag: 'INFO', text: `${pct}% in use is ${fmtMB(used)} of the ${fmtMB(s.total)} Windows can use. The biggest users are ${groups.slice(0, 3).map(g => `${label(g)} (${fmtMB(g.mem)}, ${g.n} processes)`).join(', ')}.` })
+  const claude = groups.find(g => g.key === 'claude')
+  if (claude !== undefined && claude.mem > 300) lines.push(...claudeLines(claude))
   if (A !== null && A.locked > 1024) {
     const vms = (s.vms ?? []).map(v => {
       const wsl = /^[0-9a-f-]{36}$/i.test(v.name) && groups.some(g => g.key === 'vmmemwsl')
@@ -164,8 +292,10 @@ export function cpuSection(s: Stats, groups: Group[], colorOf: (g: Group) => str
     if (g.cpu < Math.max(4, s.cpu * 0.08)) continue
     const p = busiest(g, 'cpu')
     const secs = hot.get(g.key) ?? 0
-    const why = explain(g)
-    lines.push({ tag: 'WHY', text: `${label(g)} is using ${fmtCpu(g.cpu)}${g.n > 1 && p !== undefined ? ` across ${g.n} processes; the busiest is ${p.name} (PID ${p.pid}, ${fmtCpu(p.cpu)}${p.parent !== null ? `, started by ${p.parent}` : ''})` : ''}.${secs >= 10 ? ` Busy for ${fmtDur(secs)}.` : ' It just got busy.'}${why !== '' ? ` ${why}` : ''}` })
+    const part = busiestPart(g)
+    const why = part !== '' ? '' : explain(g)
+    const who = p === undefined ? '' : `${p.name} (PID ${p.pid}${p.role !== '' ? `, ${p.role}` : ''}${p.detail !== '' && p.role !== 'Claude Code' ? `: ${p.detail}` : ''}, ${fmtCpu(p.cpu)}${p.parent !== null ? `, started by ${p.parent}` : ''})`
+    lines.push({ tag: 'WHY', text: `${label(g)} is using ${fmtCpu(g.cpu)}${g.n > 1 && who !== '' ? ` across ${g.n} processes; the busiest is ${who}` : ''}.${part}${secs >= 10 ? ` Busy for ${fmtDur(secs)}.` : ' It just got busy.'}${why !== '' ? ` ${why}` : ''}` })
   }
   if (other > 8) lines.push({ tag: 'WHY', text: `${fmtCpu(other)} isn't charged to any app still running: usually short-lived processes (git commands, scripts, build steps) or Windows itself.` })
   if (intr > 8) lines.push({ tag: 'WHY', text: `Interrupts and driver work take ${fmtCpu(intr)}. Network, VPN, storage and USB drivers are the usual sources.` })

@@ -30,6 +30,15 @@ Under every view:
   time; in the window, click the CPU or Disk total.
 - In the window, click any app to see every process inside it, with its PID, memory, CPU, I/O,
   start time and what started it. In the pane, hover anything for its exact numbers.
+- **Claude, part by part.** Claude's memory is split into its windows, graphics, app core and
+  helpers, and **each Claude Code session** gets its own slice, named by its project and model, with
+  every shell, MCP server and dev server it started counted in. The memory "why" says what each part
+  costs, suggests archiving sessions when three or more are open, and when Claude is busy the CPU
+  "why" says which part is working.
+- **Every process gets a label.** Browser and Electron apps (Chrome, Edge, Slack, Notion, Teams...)
+  show which processes are windows, graphics, network or helpers, and Node, Python and Java
+  processes show the package or script they run, such as an MCP server's name. Click any app in the
+  window to see what it's made of.
 
 ## In Claude Code: the pane
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Claude, part by part.** Claude's memory and CPU are broken down into its windows, graphics, app
+  core, helpers, MCP servers, and each Claude Code session with the tools it started, named by
+  project and model. In the window, click Claude (or any app) for a "what it's made of" bar; the
+  memory "why" in the window and the pane lists the parts, and suggests archiving sessions when
+  three or more are open.
+- **Process labels.** The collector reads each process's command line once and keeps only a short
+  label: the Chromium/Electron role (window, graphics, network...), the package or script a Node,
+  Python or Java process runs, and for Claude Code its model, session and project folder name.
+  Command lines themselves never leave the collector.
+
 - **Renamed to `system-alloc`.** The plugin and its marketplace were `system-alloc-bl`; both are
   now `system-alloc`. If you installed the old name, stop its collector with the old
   `start.ps1 -Stop` (the new one won't find it), then remove it with
