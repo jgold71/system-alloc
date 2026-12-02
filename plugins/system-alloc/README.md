@@ -132,6 +132,7 @@ To launch it like any other app, add a **System Allocation** shortcut to your de
 | `.\start.ps1 -View orb` | Opens on another view: `blob` (the default), `orb` or `blox`. |
 | `.\start.ps1 -Admin` | Starts in admin mode (Windows asks you to approve). Measures shared memory for services too. |
 | `.\start.ps1 -Browser` | Opens it as a tab in your default browser instead of its own window. |
+| `.\start.ps1 -LowPower` | Opens it in low power: still drawings, redrawn twice a second. `-LowPower:$false` turns it off. |
 | `.\start.ps1 -NoOpen` | Starts the collector without opening anything. |
 | `.\start.ps1 -Status` | Says whether it's running, and whether it's in admin mode. |
 | `.\start.ps1 -Stop` | Stops the collector. |
@@ -166,12 +167,21 @@ the collector is already running without admin, run `-Stop` first.
 
 ## What it costs
 
-Measured on a 16-core, 32 GB laptop:
+Measured on a 12-core, 16 GB laptop, as CPU time per minute and as a share of one core:
 
 | Piece | Memory | CPU |
 |---|---|---|
-| Collector (always running once started) | about 50 MB | about 0.1%, peaking near 0.4% during its 15-second shared-memory scan |
-| App window (only while open) | about 220 MB | under 0.1% |
+| Collector, with nothing watching | about 75 MB | under 0.1 s a minute (0.1% of one core) |
+| Collector, while the window or pane reads it every second | about 75 MB | about 1 s a minute (1.7% of one core), including a once-a-minute shared-memory scan |
+| App window, visible | about 200 to 250 MB | about 1 to 3% of one core, in normal or low power mode |
+| App window, hidden or minimized | the same | next to nothing: it draws nothing and reads every 15 seconds |
+
+The window animates at 30 frames a second at most, and its glows are drawn without canvas blur,
+which made it about 5 times cheaper than before. **Low power** (the button, or
+`.\start.ps1 -LowPower`) draws still pictures twice a second. In the pane, **Calm**
+(`/system-alloc calm`) removes every looping animation, and the pane draws nothing while it's behind
+another tab or minimized. The collector pauses its shared-memory scan when nothing has asked for
+data for a minute.
 
 Close the app window when you don't need it. `.\start.ps1 -Stop` stops everything.
 

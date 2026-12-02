@@ -9,6 +9,11 @@
   it's behind another tab or minimized (reading every 10 seconds), and has a **Calm** mode
   (`/system-alloc calm`, or the Calm button) with no looping animation and a reading every 4 seconds.
   The collector pauses its shared-memory scan when nothing has asked for data for a minute.
+- **Cheaper still.** The window's glows and label outlines no longer use canvas blur: measured back
+  to back, the visible window went from 7.4% to 1.5% of one core. The collector's shared-memory scan
+  runs once a minute instead of every 15 seconds, cutting its cost while watched from about 2.5 s to
+  1 s of CPU a minute. `start.ps1 -LowPower` opens the window in low power. The README's cost table
+  has the new measurements.
 
 - **Developer tools by name.** Android emulators (with the AVD and its guest RAM, read from the
   AVD's config), the Android Debug Bridge, Gradle and Kotlin daemons, WSL and Docker Desktop each

@@ -510,6 +510,7 @@ public static class LavaProbe
     // scan waits, so an unwatched collector costs next to nothing.
     private static long lastAsked;
     private const long IDLE_AFTER_MS = 60000;
+    private const int SCAN_EVERY_MS = 60000;
 
     private static void DeepLoop()
     {
@@ -531,7 +532,8 @@ public static class LavaProbe
                 deep = r;
             }
             catch { }
-            Thread.Sleep(15000);
+            // Shared memory changes slowly and a scan costs about 0.4 s of CPU, so once a minute is plenty.
+            Thread.Sleep(SCAN_EVERY_MS);
         }
     }
     // Returns {private MB, shared MB (counted in full), fair share of shared MB} from the working-set page list.

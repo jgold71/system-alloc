@@ -7,6 +7,7 @@
     .\start.ps1 -View orb         open on another view: blob (the default), orb (Orbit), blox
     .\start.ps1 -Admin            start in admin mode (Windows asks you to approve); measures every process
     .\start.ps1 -Browser          open it as a tab in your default browser instead of its own window
+    .\start.ps1 -LowPower         open in low power (still drawings, redrawn twice a second); -LowPower:$false turns it off
     .\start.ps1 -NoOpen           start if needed, open nothing (Claude uses this)
     .\start.ps1 -Status           say whether it's running
     .\start.ps1 -Stop             stop the collector this launcher started
@@ -19,6 +20,7 @@ param(
     [ValidateSet('blob', 'orb', 'blox')][string]$View = 'blob',
     [switch]$Admin,
     [switch]$Browser,
+    [switch]$LowPower,
     [Alias('NoBrowser')][switch]$NoOpen,
     [switch]$Status,
     [switch]$Stop,
@@ -127,7 +129,8 @@ try {
         Write-Host ("Started at $url" + $(if ($live.admin) { ' (admin mode)' } else { '' }))
     }
     if ($NoOpen) { return }
-    $viewUrl = if ($View -eq 'blob') { $url } else { "$url#$View" }
+    $query = if ($PSBoundParameters.ContainsKey('LowPower')) { if ($LowPower) { '?low=1' } else { '?low=0' } } else { '' }
+    $viewUrl = if ($View -eq 'blob') { "$url$query" } else { "$url$query#$View" }
     if ($Browser) { Start-Process $viewUrl } else { Open-AppWindow $viewUrl }
 }
 catch {

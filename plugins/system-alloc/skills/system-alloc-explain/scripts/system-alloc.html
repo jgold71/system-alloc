@@ -201,6 +201,9 @@ tr.sel{background:rgba(252,211,77,.08)}
    setting) drops the wobble and sparks and redraws twice a second. Hidden or minimized, nothing is drawn and
    the page asks for data every 15 seconds, only to keep the leak watch and the alert going. */
 const RM_SYS = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// ?low=1 (start.ps1 -LowPower) turns low power on; ?low=0 turns it off. Either way it's remembered.
+const LOW_ARG = new URLSearchParams(location.search).get('low');
+if(LOW_ARG === '1' || LOW_ARG === '0') localStorage.setItem('sa-low', LOW_ARG);
 let LOW = localStorage.getItem('sa-low') === '1';
 let RM = RM_SYS || LOW;
 const FRAME_MS = () => LOW ? 500 : 1000/30;
@@ -777,6 +780,17 @@ const cv = $('lamp'), ctx = cv.getContext('2d');
 let W = 0, H = 0, dpr = 1, scaleS = 0;
 new ResizeObserver(() => { const r = cv.getBoundingClientRect(); dpr = Math.min(2, devicePixelRatio||1); W = r.width; H = r.height; cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }).observe(cv);
 const blobs = new Map(); let parts = []; const SPARK_LIFE = 1.3;
+/* Cheap stand-ins for canvas shadows, which blur every frame and were most of the window's cost:
+   a soft halo is a radial gradient, and outlined text is a dark stroke under the fill. */
+function glow(x, y, r, col, blur, alpha = .55){
+  const R = r + blur, g = ctx.createRadialGradient(x, y, r*.7, x, y, R);
+  g.addColorStop(0, rgba(col, alpha)); g.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI*2); ctx.fill();
+}
+function outlined(text, x, y){
+  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.5)';
+  ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+}
 const yAt = c => { const b = H-34, tp = 40; return b - Math.sqrt(clamp(c/25))*(b-tp); };
 const Lamp = { draw(dt){
   const bg = ctx.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#231f1d'); bg.addColorStop(1,'#3a2a20'); ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
@@ -818,20 +832,21 @@ const Lamp = { draw(dt){
   for(const b of bs.sort((a,c)=>c.r-a.r)){ const g = b.g, col = colorOf(g), cpu = V(g,'cpu');
     ctx.globalAlpha = b.a * (hl && hl !== g.key ? .25 : 1);
     const w1 = RM ? 0 : .03+Math.min(.05,cpu/300), sp = .8+cpu*.12;
-    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 14+Math.min(26,cpu*2);
+    glow(b.x, b.y, b.r, col, 14+Math.min(26,cpu*2));
+    ctx.save();
     const gr = ctx.createRadialGradient(b.x-b.r*.3,b.y-b.r*.35,b.r*.1,b.x,b.y,b.r*1.05);
     gr.addColorStop(0,mixW(col,.55)); gr.addColorStop(.6,col); gr.addColorStop(1,mixB(col,.3,.85));
     ctx.fillStyle = gr; ctx.beginPath();
     for(let i=0;i<=28;i++){ const th=i/28*Math.PI*2, r=b.r*(1+w1*Math.sin(3*th+t*sp+b.seed)+w1*.6*Math.sin(5*th-t*sp*.7)), x=b.x+Math.cos(th)*r, y=b.y+Math.sin(th)*r; if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y); }
     ctx.closePath(); ctx.fill(); ctx.restore();
     if(g.key === selected){ ctx.strokeStyle = C.hot; ctx.lineWidth = 2; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.arc(b.x,b.y,b.r+7,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 4; ctx.textAlign = 'center'; ctx.fillStyle = C.ink;
+    ctx.save(); ctx.textAlign = 'center'; ctx.fillStyle = C.ink;
     ctx.font = `600 ${Math.round(clamp(b.r*.36,10,14))}px "DM Sans", "Segoe UI", sans-serif`;
     let nm = label(g); while(nm.length > 3 && ctx.measureText(nm).width > b.r*1.8) nm = nm.slice(0,-2);
     if(nm !== label(g)) nm += '…';
-    ctx.fillText(nm, b.x, b.y + (b.r > 30 ? -2 : 4));
-    if(b.r > 30){ ctx.font = '10.5px "JetBrains Mono", Consolas, monospace'; ctx.fillText(fmtMB(V(g,'mem')), b.x, b.y+12); }
-    if(b.r > 44){ ctx.fillStyle = C.ink2; ctx.fillText(`${fmtCpu(cpu)} · ${g.n}p`, b.x, b.y+25); }
+    outlined(nm, b.x, b.y + (b.r > 30 ? -2 : 4));
+    if(b.r > 30){ ctx.font = '10.5px "JetBrains Mono", Consolas, monospace'; outlined(fmtMB(V(g,'mem')), b.x, b.y+12); }
+    if(b.r > 44){ ctx.fillStyle = C.ink2; outlined(`${fmtCpu(cpu)} · ${g.n}p`, b.x, b.y+25); }
     ctx.restore(); }
   ctx.globalAlpha = 1;
 },
@@ -889,8 +904,9 @@ const Orbit = {
     ctx.globalCompositeOperation = 'source-over'; ctx.lineCap = 'butt';
     const used = S.total-S.avail;
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(hx,hy+hr*.95,hr*1.15,hr*.32,0,0,7); ctx.fill();
-    ctx.save(); ctx.shadowColor = rgba(C.hot,.8); ctx.shadowBlur = (10+S.cpu*.4)*g0.k;
-    const hg = ctx.createRadialGradient(hx-hr*.35,hy-hr*.4,hr*.1,hx,hy,hr); hg.addColorStop(0,'#ffffff'); hg.addColorStop(.55,'#fdf4e3'); hg.addColorStop(1,'#b89a76');
+    glow(hx, hy, hr, C.hot, (10+S.cpu*.4)*g0.k, .7);
+    ctx.save();
+    const hg =ctx.createRadialGradient(hx-hr*.35,hy-hr*.4,hr*.1,hx,hy,hr); hg.addColorStop(0,'#ffffff'); hg.addColorStop(.55,'#fdf4e3'); hg.addColorStop(1,'#b89a76');
     ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(hx,hy,hr,0,7); ctx.fill(); ctx.restore();
     ctx.fillStyle = '#1f1c1a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = `600 ${Math.round(12*g0.k)}px "JetBrains Mono", Consolas, monospace`; ctx.fillText(Math.round(used/S.total*100)+'%', hx, hy-5*g0.k);
@@ -898,8 +914,9 @@ const Orbit = {
     ctx.textBaseline = 'alphabetic';
     for(const n of [...ns].sort((a,b)=>a.y-b.y)){ const g = n.g, col = colorOf(g), cpu = V(g,'cpu'), fs = Math.max(.9,g0.k); ctx.globalAlpha = dimFor(g.key);
       ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(n.x,n.y+n.r*.95,n.r*1.1,n.r*.32,0,0,7); ctx.fill();
-      ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = Math.min(40, 6+cpu*1.5);
-      const ng = ctx.createRadialGradient(n.x-n.r*.35,n.y-n.r*.4,n.r*.1,n.x,n.y,n.r); ng.addColorStop(0,mixW(col,.6)); ng.addColorStop(.55,col); ng.addColorStop(1,mixB(col,.45));
+      glow(n.x, n.y, n.r, col, Math.min(40, 6+cpu*1.5));
+      ctx.save();
+      const ng =ctx.createRadialGradient(n.x-n.r*.35,n.y-n.r*.4,n.r*.1,n.x,n.y,n.r); ng.addColorStop(0,mixW(col,.6)); ng.addColorStop(.55,col); ng.addColorStop(1,mixB(col,.45));
       ctx.fillStyle = ng; ctx.beginPath(); ctx.arc(n.x,n.y,n.r,0,7); ctx.fill(); ctx.restore();
       const ar = n.r+4*n.sc; ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.arc(n.x,n.y,ar,0,Math.PI*2); ctx.strokeStyle = rgba(C.ink,.08); ctx.stroke();
